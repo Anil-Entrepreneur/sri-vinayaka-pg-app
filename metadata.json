@@ -1,0 +1,6 @@
+{
+  "name": "Sri Vinayaka PG",
+  "description": "A clean, modern, premium Android application UI for Sri Vinayaka PG (Boys & Girls).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
