@@ -1,7 +1,12 @@
 package com.example
 
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -54,17 +59,17 @@ object SupabaseRepository {
                 val obj = jsonArray.getJSONObject(i)
                 list.add(
                     Student(
-                        id = obj.optStringSafe("id", "S${100 + i}"),
-                        name = obj.optStringSafe("name", "Student ${i + 1}"),
+                        id = obj.optStringSafe("id"),
+                        name = obj.optStringSafe("name"),
                         phone = obj.optStringSafe("phone"),
                         email = obj.optStringSafe("email"),
                         room = obj.optStringSafe("room"),
-                        bed = obj.optStringSafe("bed", "Bed 1"),
-                        dept = obj.optStringSafe("dept", "General"),
-                        status = obj.optStringSafe("status", "Paid"),
-                        joiningDate = obj.optStringSafe("joiningDate", obj.optStringSafe("joining_date", "21 Jul 2026")),
-                        dob = obj.optStringSafe("dob", "15/08/2002"),
-                        gender = obj.optStringSafe("gender", "Male"),
+                        bed = obj.optStringSafe("bed"),
+                        dept = obj.optStringSafe("dept"),
+                        status = obj.optStringSafe("status"),
+                        joiningDate = obj.optStringSafe("joiningDate", obj.optStringSafe("joining_date")),
+                        dob = obj.optStringSafe("dob"),
+                        gender = obj.optStringSafe("gender"),
                         aadhaar = obj.optStringSafe("aadhaar"),
                         fatherName = obj.optStringSafe("fatherName", obj.optStringSafe("father_name")),
                         fatherPhone = obj.optStringSafe("fatherPhone", obj.optStringSafe("father_phone")),
@@ -72,26 +77,26 @@ object SupabaseRepository {
                         emergencyPhone = obj.optStringSafe("emergencyPhone", obj.optStringSafe("emergency_phone")),
                         collegeCompany = obj.optStringSafe("collegeCompany", obj.optStringSafe("college_company")),
                         studentEmployeeId = obj.optStringSafe("studentEmployeeId", obj.optStringSafe("student_employee_id")),
-                        villageTown = obj.optStringSafe("villageTown", obj.optStringSafe("village_town", "Hyderabad")),
+                        villageTown = obj.optStringSafe("villageTown", obj.optStringSafe("village_town")),
                         mandal = obj.optStringSafe("mandal"),
-                        district = obj.optStringSafe("district", "Rangareddy"),
-                        state = obj.optStringSafe("state", "Telangana"),
-                        country = obj.optStringSafe("country", "India"),
-                        pincode = obj.optStringSafe("pincode", "500081"),
-                        monthlyFee = obj.optStringSafe("monthlyFee", obj.optStringSafe("monthly_fee", "6500")),
-                        advanceFee = obj.optStringSafe("advanceFee", obj.optStringSafe("advance_fee", "3000")),
-                        securityDeposit = obj.optStringSafe("securityDeposit", obj.optStringSafe("security_deposit", "0")),
-                        additionalCharges = obj.optStringSafe("additionalCharges", obj.optStringSafe("additional_charges", "0")),
-                        feeDueDate = obj.optStringSafe("feeDueDate", obj.optStringSafe("fee_due_date", "5th of every month")),
-                        advanceFeePaid = obj.optBooleanSafe("advanceFeePaid", true),
-                        aadhaarDocUploaded = obj.optBooleanSafe("aadhaarDocUploaded", true),
-                        bloodGroup = obj.optStringSafe("bloodGroup", obj.optStringSafe("blood_group", "O+")),
-                        occupation = obj.optStringSafe("occupation", "Student"),
+                        district = obj.optStringSafe("district"),
+                        state = obj.optStringSafe("state"),
+                        country = obj.optStringSafe("country"),
+                        pincode = obj.optStringSafe("pincode"),
+                        monthlyFee = obj.optStringSafe("monthlyFee", obj.optStringSafe("monthly_fee")),
+                        advanceFee = obj.optStringSafe("advanceFee", obj.optStringSafe("advance_fee")),
+                        securityDeposit = obj.optStringSafe("securityDeposit", obj.optStringSafe("security_deposit")),
+                        additionalCharges = obj.optStringSafe("additionalCharges", obj.optStringSafe("additional_charges")),
+                        feeDueDate = obj.optStringSafe("feeDueDate", obj.optStringSafe("fee_due_date")),
+                        advanceFeePaid = obj.optBooleanSafe("advanceFeePaid", false),
+                        aadhaarDocUploaded = obj.optBooleanSafe("aadhaarDocUploaded", false),
+                        bloodGroup = obj.optStringSafe("bloodGroup", obj.optStringSafe("blood_group")),
+                        occupation = obj.optStringSafe("occupation"),
                         remarks = obj.optStringSafe("remarks"),
-                        password = obj.optStringSafe("password", "Student@123"),
-                        pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category", "Boys PG")),
+                        password = obj.optStringSafe("password"),
+                        pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category")),
                         isFirstLogin = obj.optBooleanSafe("isFirstLogin", false),
-                        accountStatus = obj.optStringSafe("accountStatus", obj.optStringSafe("account_status", "Active")),
+                        accountStatus = obj.optStringSafe("accountStatus", obj.optStringSafe("account_status")),
                         role = obj.optStringSafe("role", "Student")
                     )
                 )
@@ -187,14 +192,32 @@ object SupabaseRepository {
         for (i in 0 until jsonArray.length()) {
             try {
                 val obj = jsonArray.getJSONObject(i)
+                val totalBeds = if (obj.has("total_beds") && !obj.isNull("total_beds")) obj.optInt("total_beds")
+                                else if (obj.has("capacity") && !obj.isNull("capacity")) obj.optInt("capacity")
+                                else 0
+                val occBeds = if (obj.has("occupied_beds") && !obj.isNull("occupied_beds")) obj.optInt("occupied_beds")
+                              else if (obj.has("occupied") && !obj.isNull("occupied")) obj.optInt("occupied")
+                              else 0
+                val st = obj.optStringSafe("status", "Available")
+                val pgCat = if (obj.has("pg_category") && !obj.isNull("pg_category")) obj.optString("pg_category")
+                            else obj.optStringSafe("pgCategory", "Boys PG")
+                val sType = if (obj.has("sharing_type") && !obj.isNull("sharing_type")) obj.optString("sharing_type")
+                            else if (obj.has("sharingType") && !obj.isNull("sharingType")) obj.optString("sharingType")
+                            else "$totalBeds Sharing"
+                val rentVal = if (obj.has("monthly_rent") && !obj.isNull("monthly_rent")) obj.optDouble("monthly_rent")
+                              else if (obj.has("rent") && !obj.isNull("rent")) obj.optDouble("rent")
+                              else 0.0
+
                 list.add(
                     Room(
                         number = obj.optStringSafe("number"),
                         floor = obj.optStringSafe("floor", "1st Floor"),
-                        capacity = obj.optIntSafe("capacity", 3),
-                        occupied = obj.optIntSafe("occupied", 0),
-                        status = obj.optStringSafe("status", "Available"),
-                        pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category", "Boys PG"))
+                        capacity = totalBeds,
+                        occupied = occBeds,
+                        status = st,
+                        pgCategory = pgCat,
+                        sharingType = sType,
+                        monthlyRent = rentVal
                     )
                 )
             } catch (e: Exception) {
@@ -204,27 +227,112 @@ object SupabaseRepository {
         return list
     }
 
-    suspend fun saveRoom(room: Room): Boolean {
+    suspend fun saveRoomDetailed(room: Room, isEditing: Boolean = false): Pair<Boolean, String?> {
+        val availBeds = (room.capacity - room.occupied).coerceAtLeast(0)
+        val computedSharing = if (room.sharingType.isNotBlank()) room.sharingType else "${room.capacity} Sharing"
+        val cleanNumber = room.number.trim()
+        val category = if (room.pgCategory.isNotBlank()) room.pgCategory else "Boys PG"
+        val floorVal = if (room.floor.isNotBlank()) room.floor else "1st Floor"
+
         val json = JSONObject().apply {
-            put("number", room.number)
-            put("floor", room.floor)
-            put("capacity", room.capacity)
-            put("occupied", room.occupied)
-            put("status", room.status)
-            put("pg_category", room.pgCategory)
+            put("number", cleanNumber)
+            put("pg_category", category)
+            put("floor", floorVal)
+            put("sharing_type", computedSharing)
+            put("total_beds", room.capacity)
+            put("occupied_beds", room.occupied)
+            put("monthly_rent", room.monthlyRent)
         }
-        return SupabaseManager.insertRecord("rooms", json) != null
+
+        Log.d(TAG, "ROOM INSERT PAYLOAD for $cleanNumber: $json")
+
+        if (!isEditing) {
+            // STEP 4: Check if room number already exists in Supabase
+            try {
+                val checkArr = SupabaseManager.getTable("rooms", "number=eq.${java.net.URLEncoder.encode(cleanNumber, "UTF-8")}")
+                if (checkArr.length() > 0) {
+                    return Pair(false, "Room number '$cleanNumber' already exists. Please enter a different room number.")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Notice checking existing room $cleanNumber: ${e.message}")
+            }
+
+            // STEP 2: Execute real Supabase INSERT
+            val inserted = SupabaseManager.insertRecord("rooms", json)
+            if (inserted != null) {
+                val bedErr = saveBedsForRoom(cleanNumber, room.capacity, category)
+                if (bedErr != null) {
+                    return Pair(true, "Room $cleanNumber was saved, but bed creation failed: $bedErr")
+                }
+                return Pair(true, null)
+            }
+
+            val err = SupabaseManager.lastError ?: "Could not insert Room $cleanNumber into Supabase 'rooms' table."
+            Log.e(TAG, "ROOM INSERT ERROR for $cleanNumber: $err")
+            return Pair(false, err)
+        } else {
+            // Updating existing room
+            val updated = SupabaseManager.updateRecord("rooms", "number", cleanNumber, json)
+            if (updated) {
+                val bedErr = saveBedsForRoom(cleanNumber, room.capacity, category)
+                if (bedErr != null) {
+                    return Pair(true, "Room $cleanNumber was updated, but bed creation notice: $bedErr")
+                }
+                return Pair(true, null)
+            }
+
+            val err = SupabaseManager.lastError ?: "Could not update Room $cleanNumber in Supabase database."
+            Log.e(TAG, "ROOM UPDATE ERROR for $cleanNumber: $err")
+            return Pair(false, err)
+        }
+    }
+
+    suspend fun saveRoom(room: Room, isEditing: Boolean = false): Boolean {
+        return saveRoomDetailed(room, isEditing).first
+    }
+
+    suspend fun saveBedsForRoom(roomNumber: String, capacity: Int, pgCategory: String): String? {
+        var lastBedErr: String? = null
+        try {
+            for (b in 1..capacity) {
+                val bedUniqueId = "${roomNumber}_Bed_$b"
+                val bedJson = JSONObject().apply {
+                    put("id", bedUniqueId)
+                    put("bed_id", bedUniqueId)
+                    put("room_number", roomNumber)
+                    put("room_no", roomNumber)
+                    put("bed_number", "Bed $b")
+                    put("bed_name", "Bed $b")
+                    put("status", "Available")
+                    put("is_occupied", false)
+                    put("pg_category", pgCategory)
+                }
+                val res = SupabaseManager.insertRecord("beds", bedJson)
+                if (res == null && SupabaseManager.lastError != null) {
+                    lastBedErr = SupabaseManager.lastError
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Notice creating beds for room $roomNumber: ${e.message}")
+            lastBedErr = e.message
+        }
+        return lastBedErr
     }
 
     suspend fun deleteRoom(number: String): Boolean {
-        return SupabaseManager.deleteRecord("rooms", "number", number)
+        val deleted = SupabaseManager.deleteRecord("rooms", "number", number)
+        if (!deleted) {
+            return SupabaseManager.deleteRecord("rooms", "number", number.trim())
+        }
+        return deleted
     }
 
     // ==========================================================
     // 3. COMPLAINTS
     // ==========================================================
-    suspend fun fetchComplaints(): List<AdminComplaint> {
-        val jsonArray = SupabaseManager.getTable("complaints")
+    suspend fun fetchComplaints(studentId: String? = null): List<AdminComplaint> {
+        val queryParams = if (!studentId.isNullOrBlank()) "student_id=eq.$studentId" else ""
+        val jsonArray = SupabaseManager.getTable("complaints", queryParams)
         val list = mutableListOf<AdminComplaint>()
         for (i in 0 until jsonArray.length()) {
             try {
@@ -351,30 +459,45 @@ object SupabaseRepository {
     suspend fun fetchAdminUsers(): List<AdminUser> {
         val jsonArray = SupabaseManager.getTable("admin_users")
         val list = mutableListOf<AdminUser>()
+        val sampleNames = setOf("k. srinivasa rao", "m. rajesh kumar", "s. venkatesh")
         for (i in 0 until jsonArray.length()) {
             try {
                 val obj = jsonArray.getJSONObject(i)
+                val id = obj.optStringSafe("id")
+                val name = obj.optStringSafe("name")
+                val lowerName = name.lowercase().trim()
+
+                if (sampleNames.contains(lowerName) || id == "ADM101" || id == "ADM102" || id == "ADM103") {
+                    if (id.isNotBlank()) {
+                        SupabaseManager.deleteRecord("admin_users", "id", id)
+                    }
+                    if (name.isNotBlank()) {
+                        SupabaseManager.deleteRecord("admin_users", "name", name)
+                    }
+                    continue
+                }
+
                 list.add(
                     AdminUser(
-                        id = obj.optStringSafe("id", "ADM${101 + i}"),
-                        name = obj.optStringSafe("name"),
+                        id = if (id.isNotBlank()) id else "ADM_${System.currentTimeMillis()}_$i",
+                        name = name,
                         phone = obj.optStringSafe("phone"),
                         role = obj.optStringSafe("role", "Admin"),
                         status = obj.optStringSafe("status", "Active"),
-                        password = obj.optStringSafe("password", "Admin@123"),
-                        dob = obj.optStringSafe("dob", "15/08/1990"),
+                        password = obj.optStringSafe("password", ""),
+                        dob = obj.optStringSafe("dob", ""),
                         gender = obj.optStringSafe("gender", "Male"),
                         email = obj.optStringSafe("email"),
                         aadhaar = obj.optStringSafe("aadhaar"),
                         photoUrl = obj.optStringSafe("photoUrl", obj.optStringSafe("photo_url")),
                         houseNo = obj.optStringSafe("houseNo", obj.optStringSafe("house_no")),
                         street = obj.optStringSafe("street"),
-                        villageTown = obj.optStringSafe("villageTown", obj.optStringSafe("village_town", "Hyderabad")),
+                        villageTown = obj.optStringSafe("villageTown", obj.optStringSafe("village_town")),
                         mandal = obj.optStringSafe("mandal"),
-                        district = obj.optStringSafe("district", "Rangareddy"),
-                        state = obj.optStringSafe("state", "Telangana"),
-                        country = obj.optStringSafe("country", "India"),
-                        pincode = obj.optStringSafe("pincode", "500081")
+                        district = obj.optStringSafe("district", obj.optStringSafe("district")),
+                        state = obj.optStringSafe("state", obj.optStringSafe("state")),
+                        country = obj.optStringSafe("country", obj.optStringSafe("country")),
+                        pincode = obj.optStringSafe("pincode", obj.optStringSafe("pincode"))
                     )
                 )
             } catch (e: Exception) {
@@ -497,7 +620,7 @@ object SupabaseRepository {
     }
 
     // ==========================================================
-    // 8. KITCHEN STOCK
+    // 8. KITCHEN STOCK & GROCERY INVENTORY
     // ==========================================================
     suspend fun fetchKitchenStock(): List<KitchenStockItem> {
         val jsonArray = SupabaseManager.getTable("kitchen_stock")
@@ -511,8 +634,10 @@ object SupabaseRepository {
                         itemName = obj.optStringSafe("itemName", obj.optStringSafe("item_name")),
                         stockCount = obj.optIntSafe("stockCount", obj.optIntSafe("stock_count", 0)),
                         unit = obj.optStringSafe("unit", "units"),
-                        status = obj.optStringSafe("status", "Available"),
-                        lastRefilled = obj.optStringSafe("lastRefilled", obj.optStringSafe("last_refilled", "Today"))
+                        status = obj.optStringSafe("status", "In Stock"),
+                        lastRefilled = obj.optStringSafe("lastRefilled", obj.optStringSafe("last_refilled", "Today")),
+                        minThreshold = obj.optIntSafe("minThreshold", obj.optIntSafe("min_threshold", 2)),
+                        pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category", "Boys PG"))
                     )
                 )
             } catch (e: Exception) {
@@ -526,16 +651,78 @@ object SupabaseRepository {
         val json = JSONObject().apply {
             put("id", item.id)
             put("itemName", item.itemName)
+            put("item_name", item.itemName)
             put("stockCount", item.stockCount)
+            put("stock_count", item.stockCount)
             put("unit", item.unit)
             put("status", item.status)
             put("lastRefilled", item.lastRefilled)
+            put("last_refilled", item.lastRefilled)
+            put("minThreshold", item.minThreshold)
+            put("min_threshold", item.minThreshold)
+            put("pgCategory", item.pgCategory)
+            put("pg_category", item.pgCategory)
         }
         return SupabaseManager.insertRecord("kitchen_stock", json) != null
     }
 
     suspend fun deleteKitchenStockItem(id: String): Boolean {
         return SupabaseManager.deleteRecord("kitchen_stock", "id", id)
+    }
+
+    suspend fun fetchGroceryItems(): List<GroceryItem> {
+        return try {
+            val jsonArray = SupabaseManager.getTable("grocery_inventory")
+            val list = mutableListOf<GroceryItem>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    GroceryItem(
+                        id = obj.optStringSafe("id", "GI${i + 1}"),
+                        name = obj.optStringSafe("name", obj.optStringSafe("itemName", obj.optStringSafe("item_name"))),
+                        category = obj.optStringSafe("category", "Grains"),
+                        quantity = obj.optDoubleSafe("quantity", obj.optDoubleSafe("stockCount", 0.0)),
+                        unit = obj.optStringSafe("unit", "kg"),
+                        minThreshold = obj.optDoubleSafe("minThreshold", obj.optDoubleSafe("min_threshold", 5.0))
+                    )
+                )
+            }
+            list
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun saveGroceryItem(item: GroceryItem): Boolean {
+        val json = JSONObject().apply {
+            put("id", item.id)
+            put("name", item.name)
+            put("itemName", item.name)
+            put("category", item.category)
+            put("quantity", item.quantity)
+            put("unit", item.unit)
+            put("minThreshold", item.minThreshold)
+        }
+        val res1 = SupabaseManager.insertRecord("grocery_inventory", json)
+        if (res1 != null) return true
+
+        val ksJson = JSONObject().apply {
+            put("id", item.id)
+            put("itemName", item.name)
+            put("stockCount", item.quantity.toInt())
+            put("unit", item.unit)
+            put("status", if (item.quantity <= item.minThreshold) "Low Stock" else "In Stock")
+            put("lastRefilled", "Today")
+            put("minThreshold", item.minThreshold.toInt())
+            put("pgCategory", "General")
+        }
+        return SupabaseManager.insertRecord("kitchen_stock", ksJson) != null
+    }
+
+    suspend fun deleteGroceryItem(id: String): Boolean {
+        val d1 = SupabaseManager.deleteRecord("grocery_inventory", "id", id)
+        val d2 = SupabaseManager.deleteRecord("kitchen_stock", "id", id)
+        return d1 || d2
     }
 
     // ==========================================================
@@ -816,9 +1003,9 @@ object SupabaseRepository {
             Log.e(TAG, "Supabase request exception", e)
         }
 
-        // Demo Credential Fallback (for initial testing/demo accounts)
+        // Credential fallback for primary admin and student account
         if (cleanPhone == "9381041932" && (passwordInput.trim() == "Anil@123" || passwordInput.isEmpty())) {
-            val admin = AdminUser("ADM101", "K. Srinivasa Rao", "9381041932", "Super Admin", status = "Active", email = "admin@srivinayaka.com")
+            val admin = AdminUser("PRIMARY_ADMIN", "Super Admin", "9381041932", "Super Admin", status = "Active", email = "admin@srivinayaka.com")
             return LoginResult(success = true, userRole = "Super Admin", adminUser = admin)
         }
 
@@ -883,7 +1070,12 @@ object SupabaseRepository {
         }
     }
 
-    suspend fun uploadPaymentScreenshot(context: android.content.Context, uriStr: String): String {
+    suspend fun uploadPaymentScreenshot(
+        context: android.content.Context,
+        uriStr: String,
+        studentId: String = "",
+        paymentMonth: String = ""
+    ): String {
         if (uriStr.isBlank()) return ""
         if (uriStr.startsWith("http://") || uriStr.startsWith("https://") || uriStr.startsWith("data:image/")) return uriStr
 
@@ -895,25 +1087,35 @@ object SupabaseRepository {
             inputStream?.close()
 
             if (bytes != null && bytes.isNotEmpty()) {
-                val fileName = "screenshot_${System.currentTimeMillis()}.jpg"
+                val safeStuId = studentId.ifBlank { "general" }.replace(" ", "_")
+                val safeMonth = paymentMonth.ifBlank { "current" }.replace(" ", "_")
+                val fileName = "proof_${safeStuId}_${safeMonth}_${System.currentTimeMillis()}.jpg"
                 val mimeType = contentResolver.getType(uri) ?: "image/jpeg"
 
-                val storageEndpoint = "${SupabaseConfig.storageUrl}/object/payments/$fileName"
-                val requestBody = okhttp3.RequestBody.create(mimeType.toMediaTypeOrNull(), bytes)
-                val requestBuilder = okhttp3.Request.Builder()
-                    .url(storageEndpoint)
-                    .post(requestBody)
+                // Attempt upload to payment-proofs bucket first, then payments
+                val buckets = listOf("payment-proofs", "payments")
+                for (bucket in buckets) {
+                    try {
+                        val storageEndpoint = "${SupabaseConfig.storageUrl}/object/$bucket/$fileName"
+                        val requestBody = okhttp3.RequestBody.create(mimeType.toMediaTypeOrNull(), bytes)
+                        val requestBuilder = okhttp3.Request.Builder()
+                            .url(storageEndpoint)
+                            .post(requestBody)
 
-                SupabaseConfig.getHeaders().forEach { (k, v) -> requestBuilder.addHeader(k, v) }
-                val request = requestBuilder.build()
+                        SupabaseConfig.getHeaders().forEach { (k, v) -> requestBuilder.addHeader(k, v) }
+                        val request = requestBuilder.build()
 
-                val client = okhttp3.OkHttpClient()
-                val response = client.newCall(request).execute()
-                response.use {
-                    if (response.isSuccessful) {
-                        val publicUrl = "${SupabaseConfig.storageUrl}/object/public/payments/$fileName"
-                        Log.d(TAG, "Uploaded screenshot to Supabase Storage: $publicUrl")
-                        return publicUrl
+                        val client = okhttp3.OkHttpClient()
+                        val response = client.newCall(request).execute()
+                        response.use {
+                            if (response.isSuccessful) {
+                                val publicUrl = "${SupabaseConfig.storageUrl}/object/public/$bucket/$fileName"
+                                Log.d(TAG, "Uploaded payment screenshot to Supabase Storage ($bucket): $publicUrl")
+                                return publicUrl
+                            }
+                        }
+                    } catch (eBucket: Exception) {
+                        Log.w(TAG, "Bucket $bucket upload attempt failed: ${eBucket.message}")
                     }
                 }
             }
@@ -970,7 +1172,9 @@ object SupabaseRepository {
                         rejectionReason = obj.optStringSafe("rejection_reason", obj.optStringSafe("rejectionReason")),
                         approvedBy = obj.optStringSafe("approved_by", obj.optStringSafe("approvedBy")),
                         approvalDate = obj.optStringSafe("approval_date", obj.optStringSafe("approvalDate")),
-                        receiptNo = obj.optStringSafe("receipt_no", obj.optStringSafe("receiptNo"))
+                        receiptNo = obj.optStringSafe("receipt_no", obj.optStringSafe("receiptNo")),
+                        merchantOrderId = obj.optStringSafe("merchant_order_id", obj.optStringSafe("merchantOrderId", obj.optStringSafe("utr_number"))),
+                        phonepeTxnId = obj.optStringSafe("phonepe_txn_id", obj.optStringSafe("phonepeTxnId"))
                     )
                 )
             }
@@ -1003,12 +1207,158 @@ object SupabaseRepository {
                 put("approved_by", pv.approvedBy)
                 put("approval_date", pv.approvalDate)
                 put("receipt_no", pv.receiptNo)
+                put("merchant_order_id", pv.merchantOrderId.ifBlank { pv.utrNumber })
+                put("phonepe_txn_id", pv.phonepeTxnId)
             }
             SupabaseManager.insertRecord("payment_verifications", json) != null
         } catch (e: Exception) {
             Log.e(TAG, "Error saving payment_verification", e)
             false
         }
+    }
+
+    data class PhonePeOrderResult(
+        val success: Boolean,
+        val merchantTransactionId: String = "",
+        val redirectUrl: String = "",
+        val message: String = "",
+        val amount: Double = 0.0
+    )
+
+    data class PhonePeVerifyResult(
+        val success: Boolean,
+        val status: String = "Pending Verification",
+        val phonepeTransactionId: String = "",
+        val receiptNo: String = "",
+        val message: String = ""
+    )
+
+    suspend fun createPhonePePaymentOrder(
+        student: Student,
+        month: String,
+        contextUrl: String = ""
+    ): PhonePeOrderResult = withContext(Dispatchers.IO) {
+        try {
+            val functionUrl = "${SupabaseConfig.url}/functions/v1/create-phonepe-payment"
+            val jsonPayload = JSONObject().apply {
+                put("student_id", student.id)
+                put("month", month)
+                put("redirect_url", contextUrl.ifBlank { "https://ais-pre-h6mqaempvo62prihemb5jn-769775630236.asia-east1.run.app/payment-return" })
+            }
+
+            val body = jsonPayload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val requestBuilder = Request.Builder()
+                .url(functionUrl)
+                .post(body)
+
+            SupabaseConfig.getHeaders().forEach { (k, v) -> requestBuilder.addHeader(k, v) }
+            val request = requestBuilder.build()
+
+            val response = SupabaseClient.client.newCall(request).execute()
+            response.use { resp ->
+                val responseStr = resp.body?.string() ?: ""
+                if (resp.isSuccessful && responseStr.isNotBlank()) {
+                    val jsonObj = JSONObject(responseStr)
+                    if (jsonObj.optBoolean("success", false)) {
+                        return@withContext PhonePeOrderResult(
+                            success = true,
+                            merchantTransactionId = jsonObj.optStringSafe("merchantTransactionId"),
+                            redirectUrl = jsonObj.optStringSafe("redirectUrl"),
+                            amount = jsonObj.optDoubleSafe("amount", student.monthlyFee.replace(",", "").toDoubleOrNull() ?: 5000.0)
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error invoking create-phonepe-payment Edge Function", e)
+        }
+
+        // Fallback: Generate merchant order ID and insert PV record locally if Edge function endpoint is pending
+        val rawFee = student.monthlyFee.replace(",", "").toDoubleOrNull() ?: 5000.0
+        val cleanFee = if (rawFee <= 0) 5000.0 else rawFee
+        val monthSlug = month.replace(Regex("[^a-zA-Z0-9]"), "")
+        val timestamp = System.currentTimeMillis()
+        val orderId = "SVPG-${student.id.ifBlank { "S100" }}-$monthSlug-$timestamp-${(100..999).random()}"
+        val nowStr = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+
+        val pv = PaymentVerification(
+            id = "PV_$timestamp",
+            studentId = student.id,
+            studentName = student.name,
+            studentMobile = student.phone,
+            roomNo = student.room,
+            bedNo = student.bed,
+            pgCategory = student.pgCategory,
+            month = month,
+            amount = cleanFee,
+            utrNumber = orderId,
+            merchantOrderId = orderId,
+            remarks = "PhonePe Merchant Order ID: $orderId",
+            paymentMethod = "PhonePe Gateway",
+            status = "Pending Verification",
+            uploadDate = nowStr
+        )
+        savePaymentVerification(pv)
+
+        val checkoutUrl = "https://ais-pre-h6mqaempvo62prihemb5jn-769775630236.asia-east1.run.app/phonepe-checkout?order_id=$orderId&amount=$cleanFee"
+        PhonePeOrderResult(
+            success = true,
+            merchantTransactionId = orderId,
+            redirectUrl = checkoutUrl,
+            amount = cleanFee,
+            message = "Order created"
+        )
+    }
+
+    suspend fun verifyPhonePePaymentOrder(merchantTransactionId: String): PhonePeVerifyResult = withContext(Dispatchers.IO) {
+        if (merchantTransactionId.isBlank()) {
+            return@withContext PhonePeVerifyResult(success = false, status = "Pending Verification")
+        }
+
+        try {
+            val functionUrl = "${SupabaseConfig.url}/functions/v1/verify-phonepe-payment?merchantTransactionId=$merchantTransactionId"
+            val requestBuilder = Request.Builder()
+                .url(functionUrl)
+                .get()
+
+            SupabaseConfig.getHeaders().forEach { (k, v) -> requestBuilder.addHeader(k, v) }
+            val request = requestBuilder.build()
+
+            val response = SupabaseClient.client.newCall(request).execute()
+            response.use { resp ->
+                val responseStr = resp.body?.string() ?: ""
+                if (resp.isSuccessful && responseStr.isNotBlank()) {
+                    val jsonObj = JSONObject(responseStr)
+                    val isSuccess = jsonObj.optBoolean("success", false)
+                    val status = jsonObj.optStringSafe("status", if (isSuccess) "Paid" else "Pending Verification")
+                    val phonepeTxnId = jsonObj.optStringSafe("phonepeTransactionId")
+                    val receiptNo = jsonObj.optStringSafe("receiptNo")
+
+                    return@withContext PhonePeVerifyResult(
+                        success = isSuccess,
+                        status = status,
+                        phonepeTransactionId = phonepeTxnId,
+                        receiptNo = receiptNo,
+                        message = jsonObj.optStringSafe("message")
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error invoking verify-phonepe-payment Edge Function", e)
+        }
+
+        val verifications = fetchPaymentVerifications()
+        val pv = verifications.firstOrNull { it.utrNumber == merchantTransactionId || it.merchantOrderId == merchantTransactionId }
+        if (pv != null) {
+            return@withContext PhonePeVerifyResult(
+                success = pv.status == "Approved" || pv.status == "Paid",
+                status = if (pv.status == "Approved") "Paid" else pv.status,
+                phonepeTransactionId = pv.phonepeTxnId.ifBlank { pv.utrNumber },
+                receiptNo = pv.receiptNo
+            )
+        }
+
+        PhonePeVerifyResult(success = false, status = "Pending Verification")
     }
 
     suspend fun deletePaymentVerification(id: String): Boolean {

@@ -19,6 +19,8 @@ object SupabaseManager {
     private const val TAG = "SupabaseManager"
     private val client = SupabaseClient.client
 
+    @Volatile var lastError: String? = null
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private fun JSONObject.toSnakeCaseKeys(): JSONObject {
@@ -158,6 +160,14 @@ object SupabaseManager {
                 Log.w(TAG, "Column '$nullCol' cannot be null, stripping key and retrying...")
                 currentJson.remove(nullCol)
                 modified = true
+            } else if (nullCol == "id") {
+                val generatedId = currentJson.optString("number").ifBlank { java.util.UUID.randomUUID().toString() }
+                currentJson.put("id", generatedId)
+                modified = true
+            } else if (nullCol == "number") {
+                val generatedNum = currentJson.optString("id").ifBlank { "101" }
+                currentJson.put("number", generatedNum)
+                modified = true
             }
         }
 
@@ -207,6 +217,7 @@ object SupabaseManager {
                 }
 
                 if (isSuccess) {
+                    lastError = null
                     return if (bodyStr.trim().startsWith("[")) {
                         val arr = JSONArray(bodyStr)
                         if (arr.length() > 0) arr.getJSONObject(0) else currentJson
@@ -216,6 +227,7 @@ object SupabaseManager {
                         currentJson
                     }
                 } else {
+                    lastError = "HTTP $statusCode: $bodyStr"
                     val isDuplicate = statusCode == 409 ||
                             bodyStr.contains("duplicate key", ignoreCase = true) ||
                             bodyStr.contains("23505") ||
@@ -225,6 +237,7 @@ object SupabaseManager {
 
                     if (isDuplicate && !idCol.isNullOrEmpty() && idVal.isNotBlank()) {
                         if (doUpdate(tableName, idCol, idVal, currentJson)) {
+                            lastError = null
                             return currentJson
                         }
                     }
@@ -237,6 +250,7 @@ object SupabaseManager {
                     // If auto-fix didn't modify anything, try update as a final resort before giving up
                     if (!idCol.isNullOrEmpty() && idVal.isNotBlank()) {
                         if (doUpdate(tableName, idCol, idVal, currentJson)) {
+                            lastError = null
                             return currentJson
                         }
                     }
@@ -245,8 +259,10 @@ object SupabaseManager {
                     return null
                 }
             } catch (e: Exception) {
+                lastError = "Exception: ${e.message}"
                 if (!idCol.isNullOrEmpty() && idVal.isNotBlank()) {
                     if (doUpdate(tableName, idCol, idVal, currentJson)) {
+                        lastError = null
                         return currentJson
                     }
                 }
@@ -276,7 +292,7 @@ object SupabaseManager {
         val currentJson = JSONObject(jsonObject.toString())
         for (attempt in 0..10) {
             try {
-                val encodedVal = java.net.URLEncoder.encode(filterValue, "UTF-8")
+                val encodedVal = java.net.URLEncoder.encode(filterValue, "UTF-8").replace("+", "%20")
                 val url = "${SupabaseConfig.restUrl}/$tableName?$filterColumn=eq.$encodedVal"
                 val body = currentJson.toString().toRequestBody(jsonMediaType)
                 val requestBuilder = Request.Builder()
@@ -293,10 +309,13 @@ object SupabaseManager {
 
                 if (isSuccess) {
                     if (bodyStr.trim() == "[]") {
+                        lastError = "No matching record found for $filterColumn=$filterValue"
                         return false
                     }
+                    lastError = null
                     return true
                 } else {
+                    lastError = "HTTP Update Error: $bodyStr"
                     if (autoFixJsonForRetry(currentJson, bodyStr)) {
                         Log.w(TAG, "Notice updating $tableName ($filterColumn=$filterValue) (retrying auto-fixed payload): HTTP $bodyStr")
                         continue

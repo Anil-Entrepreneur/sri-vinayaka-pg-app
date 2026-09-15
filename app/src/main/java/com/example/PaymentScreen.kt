@@ -52,7 +52,12 @@ fun PaymentScreen(
   val scope = rememberCoroutineScope()
   val clipboardManager = LocalClipboardManager.current
 
-  val currentMonth = "August 2026"
+  val currentMonth = remember {
+    java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+  }
+  val currentDateStr = remember {
+    java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+  }
   val cleanPhone = currentStudent?.phone?.replace(" ", "")?.replace("+91", "").orEmpty()
 
   // Find verification and income for current student and current month from Supabase live lists
@@ -75,7 +80,6 @@ fun PaymentScreen(
   }
 
   var selectedPaymentMethod by remember { mutableStateOf(latestVerification?.paymentMethod?.ifBlank { "UPI" } ?: "UPI") }
-  var showChoosePaymentAppDialog by remember { mutableStateOf(false) }
   var showUploadProofDialog by remember { mutableStateOf(false) }
   var showCashInstructionsDialog by remember { mutableStateOf(false) }
   var showFullScreenshotDialog by remember { mutableStateOf(false) }
@@ -83,6 +87,8 @@ fun PaymentScreen(
   var selectedReceipt by remember { mutableStateOf<IncomeRecord?>(null) }
   var hasRedirectedUpi by remember { mutableStateOf(false) }
   var isUploadingProof by remember { mutableStateOf(false) }
+  var isInitiatingPhonePe by remember { mutableStateOf(false) }
+  var phonepeMerchantTxnId by remember { mutableStateOf("") }
 
   // Payment Status Resolution
   val paymentStatus = when {
@@ -100,8 +106,8 @@ fun PaymentScreen(
   val isRejected = paymentStatus == "Rejected"
   val isOverdue = paymentStatus == "Overdue"
 
-  val rawFeeVal = currentStudent?.monthlyFee?.replace(",", "")?.toDoubleOrNull() ?: 5000.0
-  val monthlyFeeAmount = String.format("%,.0f", rawFeeVal)
+  val rawFeeVal = (currentStudent?.monthlyFee?.replace(",", "")?.toDoubleOrNull() ?: 5000.0).let { if (it <= 0) 5000.0 else it }
+  val monthlyFeeAmount = String.format(java.util.Locale.US, "%,.0f", rawFeeVal)
 
   // Receipt Dialog
   if (selectedReceipt != null) {
@@ -134,7 +140,6 @@ fun PaymentScreen(
           onClick = {
             showCashInstructionsDialog = false
             scope.launch {
-              val currentDateStr = "02 Aug 2026"
               val newPv = PaymentVerification(
                 id = latestVerification?.id ?: "PV_${System.currentTimeMillis()}",
                 studentId = currentStudent?.id ?: "S100",
@@ -258,73 +263,6 @@ fun PaymentScreen(
     )
   }
 
-  // Choose UPI Payment App Modal
-  if (showChoosePaymentAppDialog) {
-    AlertDialog(
-      onDismissRequest = { showChoosePaymentAppDialog = false },
-      title = {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Icon(Icons.Rounded.Payments, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-          Text("Choose Payment UPI App", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        }
-      },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text("Select your preferred UPI app to pay ₹$monthlyFeeAmount for $currentMonth:", fontSize = 12.sp, color = Color.Gray)
-
-          val note = "Hostel Fee $currentMonth - ${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"})"
-          val refNo = "SVPG-${System.currentTimeMillis() % 100000}"
-          val upiId = paymentSettings.upiId.ifBlank { "9381041932@ybl" }
-          val receiverName = paymentSettings.receiverName.ifBlank { "SRI VINAYAKA PG" }
-          val upiUriStr = "upi://pay?pa=$upiId&pn=${Uri.encode(receiverName)}&am=$rawFeeVal&tn=${Uri.encode(note)}&tr=$refNo&cu=INR"
-
-          val appOptions = listOf(
-            Triple("Google Pay", "com.google.android.apps.nbu.paisa.user", Color(0xFF1A73E8)),
-            Triple("PhonePe", "com.phonepe.app", Color(0xFF5F259F)),
-            Triple("Paytm", "net.one97.paytm", Color(0xFF002E6E)),
-            Triple("BHIM UPI", "in.org.npci.upiapp", Color(0xFF007A33)),
-            Triple("Other Installed UPI Apps", "", Color(0xFF14824C))
-          )
-
-          appOptions.forEach { (appName, pkg, btnColor) ->
-            Button(
-              onClick = {
-                showChoosePaymentAppDialog = false
-                hasRedirectedUpi = true
-                try {
-                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr))
-                  if (pkg.isNotEmpty()) {
-                    intent.setPackage(pkg)
-                  }
-                  context.startActivity(intent)
-                } catch (e: Exception) {
-                  try {
-                    val chooser = Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr)), "Pay ₹$monthlyFeeAmount via UPI")
-                    context.startActivity(chooser)
-                  } catch (e2: Exception) {
-                    showToast("UPI app not found. Please copy UPI ID: $upiId")
-                  }
-                }
-                showUploadProofDialog = true
-              },
-              colors = ButtonDefaults.buttonColors(containerColor = btnColor),
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth().testTag("btn_upi_${appName.lowercase().replace(" ", "_")}")
-            ) {
-              Text(appName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-          }
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { showChoosePaymentAppDialog = false }) {
-          Text("Cancel")
-        }
-      },
-      confirmButton = {}
-    )
-  }
-
   // Upload Payment Proof Dialog
   if (showUploadProofDialog) {
     UploadPaymentProofDialog(
@@ -349,10 +287,14 @@ fun PaymentScreen(
           }
 
           val uploadedUrl = withContext(Dispatchers.IO) {
-            SupabaseRepository.uploadPaymentScreenshot(context, rawScreenshot)
+            SupabaseRepository.uploadPaymentScreenshot(
+              context = context,
+              uriStr = rawScreenshot,
+              studentId = currentStudent?.id.orEmpty(),
+              paymentMonth = currentMonth
+            )
           }
 
-          val currentDateStr = "02 Aug 2026"
           val newPv = PaymentVerification(
             id = latestVerification?.id ?: "PV_${System.currentTimeMillis()}",
             studentId = currentStudent?.id ?: "S100",
@@ -860,13 +802,19 @@ fun PaymentScreen(
           // Method Selector Tabs
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
             FilterChip(
               selected = selectedPaymentMethod == "UPI",
               onClick = { selectedPaymentMethod = "UPI" },
-              label = { Text("💳 UPI Payment", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+              label = { Text("💳 UPI App", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
               modifier = Modifier.weight(1f).testTag("chip_method_upi")
+            )
+            FilterChip(
+              selected = selectedPaymentMethod == "PhonePe Gateway",
+              onClick = { selectedPaymentMethod = "PhonePe Gateway" },
+              label = { Text("🟣 PhonePe PG", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+              modifier = Modifier.weight(1.1f).testTag("chip_method_phonepe")
             )
             FilterChip(
               selected = selectedPaymentMethod == "Cash",
@@ -876,12 +824,92 @@ fun PaymentScreen(
                   showCashInstructionsDialog = true
                 }
               },
-              label = { Text("💵 Cash Payment", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
-              modifier = Modifier.weight(1f).testTag("chip_method_cash")
+              label = { Text("💵 Cash", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+              modifier = Modifier.weight(0.9f).testTag("chip_method_cash")
             )
           }
 
-          if (selectedPaymentMethod == "UPI") {
+          if (selectedPaymentMethod == "PhonePe Gateway") {
+            Card(
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Text("🟣", fontSize = 20.sp)
+                  Column {
+                    Text("PhonePe Payment Gateway", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Cards, Netbanking, UPI & PhonePe App", fontSize = 11.sp, color = Color.Gray)
+                  }
+                }
+
+                Button(
+                  onClick = {
+                    if (isPaid) {
+                      showToast("Hostel fee for $currentMonth is already Paid!")
+                      return@Button
+                    }
+                    val studentToPay = currentStudent ?: return@Button
+                    isInitiatingPhonePe = true
+                    scope.launch {
+                      val orderResult = SupabaseRepository.createPhonePePaymentOrder(
+                        student = studentToPay,
+                        month = currentMonth
+                      )
+                      isInitiatingPhonePe = false
+                      if (orderResult.success && orderResult.redirectUrl.isNotBlank()) {
+                        phonepeMerchantTxnId = orderResult.merchantTransactionId
+                        showToast("Opening PhonePe Payment Gateway...")
+                        try {
+                          val intent = Intent(Intent.ACTION_VIEW, Uri.parse(orderResult.redirectUrl))
+                          context.startActivity(intent)
+                        } catch (e: Exception) {
+                          showToast("Please open checkout link: ${orderResult.redirectUrl}")
+                        }
+                      } else {
+                        showToast("Could not initiate PhonePe order: ${orderResult.message}")
+                      }
+                    }
+                  },
+                  colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5F259F)),
+                  shape = RoundedCornerShape(14.dp),
+                  enabled = !isPaid && !isInitiatingPhonePe,
+                  modifier = Modifier.fillMaxWidth().testTag("btn_pay_phonepe")
+                ) {
+                  if (isInitiatingPhonePe) {
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Connecting PhonePe...", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                  } else {
+                    Text("Pay ₹$monthlyFeeAmount via PhonePe PG", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                  }
+                }
+
+                if (phonepeMerchantTxnId.isNotBlank()) {
+                  OutlinedButton(
+                    onClick = {
+                      scope.launch {
+                        val statusResult = SupabaseRepository.verifyPhonePePaymentOrder(phonepeMerchantTxnId)
+                        if (statusResult.success || statusResult.status == "Paid" || statusResult.status == "Approved") {
+                          showToast("🎉 Payment verified successfully as Paid!")
+                        } else {
+                          showToast("Payment status: ${statusResult.status}")
+                        }
+                      }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                  ) {
+                    Text("Verify PhonePe Payment Status", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                  }
+                }
+              }
+            }
+          } else if (selectedPaymentMethod == "UPI") {
             // UPI Payment Section
             Box(
               modifier = Modifier
@@ -940,7 +968,31 @@ fun PaymentScreen(
             }
 
             Button(
-              onClick = { showChoosePaymentAppDialog = true },
+              onClick = {
+                val upiId = paymentSettings.upiId.ifBlank { "9381041932-3@ybl" }.trim()
+                val receiverName = paymentSettings.receiverName.ifBlank { "SRI VINAYAKA PG" }.trim()
+                val formattedAmount = String.format(java.util.Locale.US, "%.2f", rawFeeVal)
+                val note = "Hostel Fee $currentMonth - ${currentStudent?.name ?: "Student"}"
+                val refNo = "SVPG-${currentStudent?.id ?: "S100"}-${System.currentTimeMillis() % 100000}"
+                val upiUriStr = "upi://pay?pa=$upiId&pn=${Uri.encode(receiverName)}&am=$formattedAmount&cu=INR&tn=${Uri.encode(note)}&tr=$refNo"
+
+                hasRedirectedUpi = true
+                try {
+                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr))
+                  context.startActivity(intent)
+                } catch (e: Exception) {
+                  try {
+                    val chooser = Intent.createChooser(
+                      Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr)),
+                      "Pay ₹$monthlyFeeAmount via UPI"
+                    )
+                    context.startActivity(chooser)
+                  } catch (e2: Exception) {
+                    showToast("UPI app not found. Please copy UPI ID: $upiId")
+                  }
+                }
+                showUploadProofDialog = true
+              },
               colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF14824C)),
               shape = RoundedCornerShape(14.dp),
               enabled = !isPendingVerification && !isAwaitingCash,

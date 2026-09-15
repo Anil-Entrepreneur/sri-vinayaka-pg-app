@@ -120,8 +120,10 @@ data class Room(
   val floor: String,
   val capacity: Int,
   var occupied: Int,
-  var status: String, // "Available", "Full"
-  val pgCategory: String = "Boys PG" // "Boys PG", "Girls PG"
+  var status: String, // "Available", "Full", "Maintenance", "Inactive"
+  val pgCategory: String = "Boys PG", // "Boys PG", "Girls PG"
+  var sharingType: String = "",
+  var monthlyRent: Double = 0.0
 )
 
 data class AdminComplaint(
@@ -354,7 +356,9 @@ data class KitchenStockItem(
   var stockCount: Int,
   val unit: String,
   var status: String,
-  var lastRefilled: String
+  var lastRefilled: String,
+  var minThreshold: Int = 2,
+  var pgCategory: String = "Boys PG"
 )
 
 data class ExpenseRecord(
@@ -414,7 +418,9 @@ data class PaymentVerification(
   val rejectionReason: String = "",
   val approvedBy: String = "",
   val approvalDate: String = "",
-  val receiptNo: String = ""
+  val receiptNo: String = "",
+  val merchantOrderId: String = "",
+  val phonepeTxnId: String = ""
 )
 
 data class StudentAttendance(
@@ -470,39 +476,15 @@ fun MainGateway(
 
   // Live Database States
   var studentsList = remember {
-    mutableStateListOf(
-      Student("S100", "Anil Student", "9381041931", "anil.student@srivinayaka.com", "102", "Bed 3", "Computer Science", "Payment Required", password = "Anil@12345", isFirstLogin = true, accountStatus = "Active", pgCategory = "Boys PG"),
-      Student("S101", "Arjun Kumar", "+91 98765 43210", "arjun@gmail.com", "204", "Bed 1", "Computer Science", "Payment Required", pgCategory = "Boys PG"),
-      Student("S102", "Anil Gosala", "+91 93810 41932", "anil@gmail.com", "102", "Bed 1", "Electronics", "Paid", pgCategory = "Boys PG"),
-      Student("S103", "Rahul Sharma", "+91 98123 45678", "rahul@gmail.com", "204", "Bed 2", "Mechanical", "Pending", pgCategory = "Boys PG"),
-      Student("S104", "Vikram Rathore", "+91 99554 43322", "vikram@gmail.com", "301", "Bed 1", "Information Tech", "Paid", pgCategory = "Boys PG"),
-      Student("S105", "Kiran Reddy", "+91 98490 11223", "kiran@gmail.com", "102", "Bed 2", "Civil Engg", "Paid", pgCategory = "Boys PG"),
-      Student("S201", "Priya Sharma", "+91 98765 11111", "priya@gmail.com", "G101", "Bed 1", "Biotechnology", "Paid", gender = "Female", pgCategory = "Girls PG"),
-      Student("S202", "Kavya Reddy", "+91 98765 22222", "kavya@gmail.com", "G101", "Bed 2", "Computer Science", "Paid", gender = "Female", pgCategory = "Girls PG"),
-      Student("S203", "Ananya Rao", "+91 98765 33333", "ananya@gmail.com", "G201", "Bed 1", "Electrical Engg", "Pending", gender = "Female", pgCategory = "Girls PG"),
-      Student("S204", "Sneha Patel", "+91 98765 44444", "sneha@gmail.com", "G301", "Bed 1", "Data Science", "Paid", gender = "Female", pgCategory = "Girls PG")
-    )
+    mutableStateListOf<Student>()
   }
 
   var roomsList = remember {
-    mutableStateListOf(
-      Room("102", "1st Floor", 3, 2, "Available", pgCategory = "Boys PG"),
-      Room("204", "2nd Floor", 2, 2, "Full", pgCategory = "Boys PG"),
-      Room("301", "3rd Floor", 4, 1, "Available", pgCategory = "Boys PG"),
-      Room("305", "3rd Floor", 2, 0, "Available", pgCategory = "Boys PG"),
-      Room("G101", "1st Floor", 3, 2, "Available", pgCategory = "Girls PG"),
-      Room("G201", "2nd Floor", 2, 1, "Available", pgCategory = "Girls PG"),
-      Room("G301", "3rd Floor", 4, 1, "Available", pgCategory = "Girls PG"),
-      Room("G305", "3rd Floor", 2, 0, "Available", pgCategory = "Girls PG")
-    )
+    mutableStateListOf<Room>()
   }
 
   var complaintsList = remember {
-    mutableStateListOf(
-      AdminComplaint("C501", "Arjun Kumar", "204", "Room Maintenance", "AC is blowing warm air since yesterday.", "20 Jul 2026", "Pending", pgCategory = "Boys PG"),
-      AdminComplaint("C502", "Rahul Sharma", "204", "Food Quality", "Dinner on Wednesday was cold.", "19 Jul 2026", "Resolved", pgCategory = "Boys PG"),
-      AdminComplaint("C503", "Priya Sharma", "G101", "Geyser Issue", "Geyser in bathroom G101 needs service.", "21 Jul 2026", "Pending", pgCategory = "Girls PG")
-    )
+    mutableStateListOf<AdminComplaint>()
   }
 
   var pgAbout by remember { mutableStateOf("Sri Vinayaka PG provides clean rooms, hygienic food, RO drinking water, WiFi, CCTV security, washing machine facilities and a peaceful environment for students and working professionals.") }
@@ -568,43 +550,19 @@ fun MainGateway(
   }
 
   val groceryList = remember {
-    mutableStateListOf(
-      GroceryItem("G1", "Sona Masoori Rice", "Grains", 120.0, "kg", 30.0),
-      GroceryItem("G2", "Refined Cooking Oil", "Oils & Ghee", 28.0, "L", 10.0),
-      GroceryItem("G3", "Wheat Flour (Atta)", "Grains", 45.0, "kg", 15.0),
-      GroceryItem("G4", "Sugar", "Spices & Sugar", 18.0, "kg", 5.0),
-      GroceryItem("G5", "Red Chili Powder", "Spices", 6.0, "kg", 2.0),
-      GroceryItem("G6", "Fresh Milk", "Dairy", 12.0, "L", 8.0)
-    )
+    mutableStateListOf<GroceryItem>()
   }
 
   val kitchenStockList = remember {
-    mutableStateListOf(
-      KitchenStockItem("K1", "Commercial LPG Cylinders", 4, "Cylinders", "In Stock", "18 Jul 2026"),
-      KitchenStockItem("K2", "Rice Bags (50kg)", 5, "Bags", "Sufficient", "15 Jul 2026"),
-      KitchenStockItem("K3", "Tea Powder Packets", 3, "Packets", "Low Stock", "10 Jul 2026"),
-      KitchenStockItem("K4", "Egg Crates (30 eggs)", 8, "Crates", "Sufficient", "20 Jul 2026"),
-      KitchenStockItem("K5", "Onion & Potato Crates", 6, "Crater", "In Stock", "19 Jul 2026")
-    )
+    mutableStateListOf<KitchenStockItem>()
   }
 
   val expenseList = remember {
-    mutableStateListOf(
-      ExpenseRecord("E101", "Purchases & Groceries", 14500.0, "Monthly grocery store purchase", "18 Jul 2026"),
-      ExpenseRecord("E102", "Current & Electricity Bills", 8200.0, "Hostel electricity bill payment", "15 Jul 2026"),
-      ExpenseRecord("E103", "Petrol & Generator Fuel", 2400.0, "Diesel for backup generator & vehicle fuel", "12 Jul 2026"),
-      ExpenseRecord("E104", "Water Tanker Supply", 3500.0, "2 Water tankers supply", "10 Jul 2026"),
-      ExpenseRecord("E105", "Hostel Plumbing Repairs", 1800.0, "Bathroom tap & pipe fittings", "05 Jul 2026")
-    )
+    mutableStateListOf<ExpenseRecord>()
   }
 
   val incomeList = remember {
-    mutableStateListOf(
-      IncomeRecord("INC1", "Arjun Kumar", "Monthly Fee", 6500.0, "20 Jul 2026", "UPI", pgCategory = "Boys PG", receiptNo = "SVPGR-2026-101", month = "July 2026", roomNo = "204", bedNo = "Bed 1", studentMobile = "+91 98765 43210", receivedBy = "Online System", remarks = "Razorpay Transaction"),
-      IncomeRecord("INC2", "Anil Gosala", "Monthly Fee", 6500.0, "25 Jul 2026", "Cash", pgCategory = "Boys PG", receiptNo = "SVPGR-2026-102", month = "July 2026", roomNo = "102", bedNo = "Bed 1", studentMobile = "+91 93810 41932", receivedBy = "Super Admin (Anil)", remarks = "Handed cash in office"),
-      IncomeRecord("INC3", "Priya Sharma", "Monthly Fee", 7000.0, "19 Jul 2026", "Cash", pgCategory = "Girls PG", receiptNo = "SVPGR-2026-103", month = "July 2026", roomNo = "G101", bedNo = "Bed 1", studentMobile = "+91 98765 11111", receivedBy = "Super Admin (Anil)", remarks = "July fee cash payment"),
-      IncomeRecord("INC4", "Kavya Reddy", "Monthly Fee", 7000.0, "17 Jul 2026", "Bank Transfer", pgCategory = "Girls PG", receiptNo = "SVPGR-2026-104", month = "July 2026", roomNo = "G101", bedNo = "Bed 2", studentMobile = "+91 98765 22222", receivedBy = "Online System", remarks = "Direct IMPS")
-    )
+    mutableStateListOf<IncomeRecord>()
   }
 
   val attendanceList = remember {
@@ -625,34 +583,7 @@ fun MainGateway(
     )
   }
 
-  val adminUsersList = remember {
-    mutableStateListOf(
-      AdminUser(
-        id = "ADM101",
-        name = "K. Srinivasa Rao",
-        phone = "+91 93810 41932",
-        role = "Super Admin",
-        status = "Active",
-        email = "srinivas@vinayaka.com"
-      ),
-      AdminUser(
-        id = "ADM102",
-        name = "M. Rajesh Kumar",
-        phone = "+91 98480 12345",
-        role = "Admin",
-        status = "Active",
-        email = "rajesh@vinayaka.com"
-      ),
-      AdminUser(
-        id = "ADM103",
-        name = "S. Venkatesh",
-        phone = "+91 94400 11223",
-        role = "Warden",
-        status = "Active",
-        email = "venkatesh@vinayaka.com"
-      )
-    )
-  }
+  val adminUsersList = remember { mutableStateListOf<AdminUser>() }
 
   // Active Logged-in session state
   var currentLoggedInStudent by remember { mutableStateOf<Student?>(null) }
@@ -696,13 +627,21 @@ fun MainGateway(
             val defGallery = async { SupabaseRepository.fetchGallery() }
             val defStudents = async { SupabaseRepository.fetchStudents() }
             val defRooms = async { SupabaseRepository.fetchRooms() }
-            val defComplaints = async { SupabaseRepository.fetchComplaints() }
+            val defComplaints = async {
+              val activeStudent = currentLoggedInStudent
+              if (activeStudent != null && currentPortal == "student_app") {
+                SupabaseRepository.fetchComplaints(activeStudent.id)
+              } else {
+                SupabaseRepository.fetchComplaints()
+              }
+            }
             val defIncome = async { SupabaseRepository.fetchIncomeRecords() }
             val defAdmins = async { SupabaseRepository.fetchAdminUsers() }
             val defAnnouncements = async { SupabaseRepository.fetchAnnouncements() }
             val defWifi = async { SupabaseRepository.fetchWifiInfo() }
             val defKitchen = async { SupabaseRepository.fetchKitchenStock() }
             val defExpenses = async { SupabaseRepository.fetchExpenses() }
+            val defGrocery = async { SupabaseRepository.fetchGroceryItems() }
 
             val remotePaymentSettings = defPaymentSettings.await()
             val remoteVerifications = defVerifications.await()
@@ -716,6 +655,7 @@ fun MainGateway(
             val remoteWifi = defWifi.await()
             val remoteKitchen = defKitchen.await()
             val remoteExpenses = defExpenses.await()
+            val remoteGrocery = defGrocery.await()
 
             // No default data seeding - only live real user data is stored in Supabase
             initialSeedingDone = true
@@ -740,7 +680,7 @@ fun MainGateway(
               if (remoteStudents.isNotEmpty()) {
                 remoteStudents.forEach { remote ->
                   val idx = studentsList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) studentsList[idx] = remote else studentsList.add(0, remote)
+                  if (idx != -1) studentsList[idx] = remote else studentsList.add(remote)
                 }
                 val active = currentLoggedInStudent
                 if (active != null) {
@@ -753,31 +693,33 @@ fun MainGateway(
 
               if (remoteRooms.isNotEmpty()) {
                 remoteRooms.forEach { remote ->
-                  val idx = roomsList.indexOfFirst { it.number == remote.number }
+                  val idx = roomsList.indexOfFirst { it.number.equals(remote.number, ignoreCase = true) && it.pgCategory == remote.pgCategory }
                   if (idx != -1) roomsList[idx] = remote else roomsList.add(remote)
                 }
               }
 
-              if (remoteComplaints.isNotEmpty()) {
+              if (currentPortal == "student_app" && currentLoggedInStudent != null) {
+                val activeId = currentLoggedInStudent?.id ?: ""
+                val activeName = currentLoggedInStudent?.name ?: ""
+                complaintsList.removeAll { comp -> comp.studentId != activeId && (comp.studentId.isNotBlank() || comp.studentName != activeName) }
+                remoteComplaints.forEach { remote ->
+                  val idx = complaintsList.indexOfFirst { it.id == remote.id }
+                  if (idx != -1) complaintsList[idx] = remote else complaintsList.add(0, remote)
+                }
+              } else if (remoteComplaints.isNotEmpty()) {
                 remoteComplaints.forEach { remote ->
                   val idx = complaintsList.indexOfFirst { it.id == remote.id }
                   if (idx != -1) complaintsList[idx] = remote else complaintsList.add(0, remote)
                 }
               }
 
+              incomeList.clear()
               if (remoteIncome.isNotEmpty()) {
-                remoteIncome.forEach { remote ->
-                  val idx = incomeList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) incomeList[idx] = remote else incomeList.add(0, remote)
-                }
+                incomeList.addAll(remoteIncome)
               }
 
-              if (remoteAdmins.isNotEmpty()) {
-                remoteAdmins.forEach { remote ->
-                  val idx = adminUsersList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) adminUsersList[idx] = remote else adminUsersList.add(remote)
-                }
-              }
+              adminUsersList.clear()
+              adminUsersList.addAll(remoteAdmins)
 
               if (remoteAnnouncements.isNotEmpty()) {
                 remoteAnnouncements.forEach { remote ->
@@ -790,18 +732,19 @@ fun MainGateway(
                 wifiInfo = remoteWifi
               }
 
+              kitchenStockList.clear()
               if (remoteKitchen.isNotEmpty()) {
-                remoteKitchen.forEach { remote ->
-                  val idx = kitchenStockList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) kitchenStockList[idx] = remote else kitchenStockList.add(remote)
-                }
+                kitchenStockList.addAll(remoteKitchen)
               }
 
+              expenseList.clear()
               if (remoteExpenses.isNotEmpty()) {
-                remoteExpenses.forEach { remote ->
-                  val idx = expenseList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) expenseList[idx] = remote else expenseList.add(0, remote)
-                }
+                expenseList.addAll(remoteExpenses)
+              }
+
+              groceryList.clear()
+              if (remoteGrocery.isNotEmpty()) {
+                groceryList.addAll(remoteGrocery)
               }
             }
           }
@@ -872,6 +815,7 @@ fun MainGateway(
             currentPortal = "admin_app"
           },
           onStudentLoginSuccess = { student ->
+            complaintsList.clear()
             currentLoggedInStudent = student
             currentPortal = "student_app"
           },
@@ -879,10 +823,11 @@ fun MainGateway(
           supportInfo = supportInfo
         )
         "student_app" -> StudentAppLayout(
-          currentStudent = currentLoggedInStudent ?: studentsList.firstOrNull() ?: Student("S101", "Arjun Kumar", "+91 98765 43210", "arjun@gmail.com", "204", "Bed 1", "Computer Science", "Paid"),
+          currentStudent = currentLoggedInStudent ?: studentsList.firstOrNull() ?: Student("S100", "Anil Student", "9381041931", "anil.student@srivinayaka.com", "G305", "Bed 2", "Computer Science", "Paid"),
           onLogout = {
             SessionManager.clearSession()
             currentLoggedInStudent = null
+            complaintsList.clear()
             currentPortal = "login"
           },
           isDarkTheme = isDarkTheme,
@@ -1876,8 +1821,8 @@ fun StudentAppLayout(
             onPaymentClick = { currentTab = "payment" },
             wifiInfo = wifiInfo,
             showToast = showToast,
-            studentsCount = if (studentsList.isNotEmpty()) studentsList.size else 120,
-            totalRoomsCount = if (roomsList.isNotEmpty()) roomsList.size else 30,
+            studentsCount = studentsList.size,
+            totalRoomsCount = roomsList.size,
             breakfastMenu = breakfastMenu,
             dinnerMenu = dinnerMenu,
             lunchMenu = lunchMenu
@@ -4026,6 +3971,18 @@ fun StudentComplaintModuleScreen(
   val scope = rememberCoroutineScope()
   var selectedTab by remember { mutableIntStateOf(0) } // 0: Submit Complaint, 1: My Complaints
 
+  LaunchedEffect(currentStudent.id) {
+    if (currentStudent.id.isNotBlank()) {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val userComplaints = SupabaseRepository.fetchComplaints(currentStudent.id)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+          complaintsList.clear()
+          complaintsList.addAll(userComplaints)
+        }
+      }
+    }
+  }
+
   // Form states
   val categories = remember {
     listOf("Wi-Fi", "Food", "Cleaning", "Electrical", "Plumbing", "Room", "Bathroom", "Water", "Security", "Other")
@@ -4089,7 +4046,9 @@ fun StudentComplaintModuleScreen(
               selected = selectedTab == 1,
               onClick = { selectedTab = 1 },
               text = {
-                val count = complaintsList.size
+                val count = complaintsList.count { comp ->
+                  comp.studentId == currentStudent.id || (comp.studentId.isBlank() && comp.studentName == currentStudent.name)
+                }
                 Text("📋 My Complaints ($count)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
               }
             )
@@ -4229,9 +4188,11 @@ fun StudentComplaintModuleScreen(
         }
       } else {
         // Tab 2: My Complaints
-        val studentComplaints = complaintsList.filter {
-          (statusFilter == "All" || it.status == statusFilter) &&
-          (searchQuery.isBlank() || it.title.contains(searchQuery, true) || it.id.contains(searchQuery, true) || it.category.contains(searchQuery, true) || it.desc.contains(searchQuery, true))
+        val studentComplaints = complaintsList.filter { comp ->
+          val matchesStudent = comp.studentId == currentStudent.id || (comp.studentId.isBlank() && comp.studentName == currentStudent.name)
+          val matchesStatus = (statusFilter == "All" || comp.status == statusFilter)
+          val matchesSearch = (searchQuery.isBlank() || comp.title.contains(searchQuery, true) || comp.id.contains(searchQuery, true) || comp.category.contains(searchQuery, true) || comp.desc.contains(searchQuery, true))
+          matchesStudent && matchesStatus && matchesSearch
         }
 
         Column(
@@ -4272,7 +4233,7 @@ fun StudentComplaintModuleScreen(
               Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Rounded.ReportProblem, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(48.dp))
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("No complaints found", fontWeight = FontWeight.Bold, color = Color.Gray)
+                Text("No complaints submitted yet.", fontWeight = FontWeight.Bold, color = Color.Gray)
                 Text("Tap 'Submit Complaint' tab to lodge a new grievance.", fontSize = 12.sp, color = Color.Gray)
               }
             }
@@ -5309,6 +5270,7 @@ fun AdminAppLayout(
             students = students,
             rooms = rooms,
             complaints = complaints,
+            incomeList = incomeList,
             onNavRequest = { activeAdminTab = it },
             showToast = showToast
           )
@@ -5466,6 +5428,7 @@ fun AdminDashboardScreen(
   students: List<Student>,
   rooms: List<Room>,
   complaints: List<AdminComplaint>,
+  incomeList: List<IncomeRecord> = emptyList(),
   onNavRequest: (String) -> Unit,
   showToast: (String) -> Unit
 ) {
@@ -5486,6 +5449,16 @@ fun AdminDashboardScreen(
   val totalAvailable = (totalCapacity - totalOccupied).coerceAtLeast(0)
   val pendingPaymentsCount = filteredStudents.count { it.status == "Pending" }
   val pendingComplaintsCount = filteredComplaints.count { it.status == "Pending" }
+
+  val todayCal = remember { getIndianOrLocalCalendar() }
+  val todayDateStr = remember(todayCal) {
+    java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(todayCal.time)
+  }
+  val todayTotal = incomeList.filter { inc ->
+    (selectedCategory == "All" || inc.pgCategory.equals(selectedCategory, ignoreCase = true)) &&
+    inc.date.contains(todayDateStr, ignoreCase = true) &&
+    (inc.status.isBlank() || inc.status.equals("Paid", ignoreCase = true))
+  }.sumOf { it.amount }
 
   if (showAvailableBedsDialog) {
     AvailableBedsDialog(
@@ -5626,8 +5599,8 @@ fun AdminDashboardScreen(
           )
           ModernDashboardCard(
             title = "Today's Collection",
-            value = "₹15,000",
-            subtitle = "Collected Today",
+            value = "₹ ${"%,.0f".format(todayTotal)}",
+            subtitle = "Verified Today",
             icon = Icons.Rounded.Payments,
             tintColor = Color(0xFF7B1FA2),
             modifier = Modifier.weight(1f)
@@ -7342,30 +7315,40 @@ fun getStudentPaymentStatusInfo(
   incomeList: List<IncomeRecord>
 ): Triple<String, String, Color> {
   val cleanStuPhone = stu.phone.replace(" ", "").replace("+91", "")
+  val currentMonth = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
 
-  val studentPv = paymentVerificationsList.filter {
+  val studentPvs = paymentVerificationsList.filter {
     it.studentId == stu.id ||
     (cleanStuPhone.isNotBlank() && it.studentMobile.replace(" ", "").replace("+91", "").contains(cleanStuPhone)) ||
     it.studentName.equals(stu.name, ignoreCase = true)
-  }.maxByOrNull { it.id }
+  }
 
-  val studentIncome = incomeList.firstOrNull {
-    it.studentName.contains(stu.name, ignoreCase = true) ||
-    (cleanStuPhone.isNotBlank() && it.studentMobile.replace(" ", "").replace("+91", "").contains(cleanStuPhone))
+  val currentMonthPv = studentPvs.firstOrNull { it.month.equals(currentMonth, ignoreCase = true) }
+  val latestPv = currentMonthPv ?: studentPvs.maxByOrNull { it.id }
+
+  val studentIncome = incomeList.firstOrNull { inc ->
+    (inc.studentName.contains(stu.name, ignoreCase = true) || (cleanStuPhone.isNotBlank() && inc.studentMobile.contains(cleanStuPhone))) &&
+    (inc.month.equals(currentMonth, ignoreCase = true) || inc.date.contains(currentMonth, ignoreCase = true)) &&
+    inc.status.equals("Paid", ignoreCase = true)
   }
 
   val statusLabel = when {
-    studentPv?.status == "Pending Verification" || studentPv?.status == "Pending" || stu.status.equals("Pending Verification", ignoreCase = true) -> "Pending Verification"
-    stu.status.equals("Paid", ignoreCase = true) || studentIncome?.status?.equals("Paid", ignoreCase = true) == true || studentPv?.status == "Approved" || studentPv?.status == "Paid" -> "Paid"
-    stu.status.equals("Overdue", ignoreCase = true) || studentPv?.status == "Overdue" -> "Overdue"
-    else -> "Payment Due"
+    studentIncome != null || currentMonthPv?.status == "Approved" || currentMonthPv?.status == "Paid" -> "Paid"
+    currentMonthPv?.status == "Pending Verification" || currentMonthPv?.status == "Pending" -> "Pending Verification"
+    currentMonthPv?.status == "Awaiting Cash Payment" -> "Awaiting Cash Payment"
+    currentMonthPv?.status == "Rejected" -> "Rejected"
+    currentMonthPv?.status == "Overdue" || stu.status.equals("Overdue", ignoreCase = true) -> "Overdue"
+    stu.status.equals("Paid", ignoreCase = true) && latestPv?.status == "Approved" -> "Paid"
+    else -> "Payment Required"
   }
 
   return when (statusLabel) {
     "Paid" -> Triple("Paid", "✅", Color(0xFF2E7D32))
     "Pending Verification" -> Triple("Pending Verification", "🟡", Color(0xFFE65100))
+    "Awaiting Cash Payment" -> Triple("Awaiting Cash Payment", "💵", Color(0xFFE65100))
+    "Rejected" -> Triple("Rejected", "⚫", Color(0xFF333333))
     "Overdue" -> Triple("Overdue", "⚠️", Color(0xFFD84315))
-    else -> Triple("Payment Due", "🔴", Color(0xFFC62828))
+    else -> Triple("Payment Required", "🔴", Color(0xFFC62828))
   }
 }
 
@@ -7754,6 +7737,7 @@ fun AdminRoomManagementScreen(
 ) {
   var selectedTab by remember { mutableStateOf("Boys PG") }
   var viewingRoomBeds by remember { mutableStateOf<Room?>(null) }
+  var editingRoom by remember { mutableStateOf<Room?>(null) }
   val scope = rememberCoroutineScope()
 
   val boysRoomsCount = rooms.count { it.pgCategory == "Boys PG" }
@@ -7819,14 +7803,32 @@ fun AdminRoomManagementScreen(
       )
     }
 
-    LazyVerticalGrid(
-      columns = GridCells.Fixed(2),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-      items(currentRooms) { room ->
+    if (currentRooms.isEmpty()) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(top = 40.dp),
+        contentAlignment = Alignment.Center
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Icon(Icons.Rounded.AddHomeWork, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(48.dp))
+          Text("No rooms added yet.", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+          Text("Tap 'Add Room' above to add a room.", fontSize = 12.sp, color = Color.Gray)
+        }
+      }
+    } else {
+      LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        items(currentRooms) { room ->
         val availBeds = (room.capacity - room.occupied).coerceAtLeast(0)
         val progress = if (room.capacity > 0) room.occupied.toFloat() / room.capacity.toFloat() else 0f
+        val displaySharing = if (room.sharingType.isNotBlank()) room.sharingType else "${room.capacity} Sharing"
 
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -7837,24 +7839,32 @@ fun AdminRoomManagementScreen(
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
               Column {
                 Text("Room ${room.number}", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                Text(room.floor, fontSize = 11.sp, color = Color.Gray)
+                Text("${room.floor} • $displaySharing", fontSize = 10.sp, color = Color.Gray)
               }
-              IconButton(
-                onClick = {
-                  val hasStudents = students.any { it.room == room.number }
-                  if (room.occupied > 0 || hasStudents) {
-                    showToast("Cannot delete Room ${room.number}! It has occupied beds. Unassign students first.")
-                  } else {
-                    rooms.remove(room)
-                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                      SupabaseRepository.deleteRoom(room.number)
+              Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(
+                  onClick = { editingRoom = room },
+                  modifier = Modifier.size(24.dp)
+                ) {
+                  Icon(Icons.Rounded.Edit, contentDescription = "Edit Room", tint = Color(0xFF1565C0), modifier = Modifier.size(15.dp))
+                }
+                IconButton(
+                  onClick = {
+                    val hasStudents = students.any { it.room == room.number }
+                    if (room.occupied > 0 || hasStudents) {
+                      showToast("Cannot delete Room ${room.number}! It has occupied beds. Unassign students first.")
+                    } else {
+                      rooms.remove(room)
+                      scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        SupabaseRepository.deleteRoom(room.number)
+                      }
+                      showToast("Room ${room.number} deleted successfully.")
                     }
-                    showToast("Room ${room.number} deleted successfully.")
-                  }
-                },
-                modifier = Modifier.size(24.dp)
-              ) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = Color.Red.copy(0.7f), modifier = Modifier.size(16.dp))
+                  },
+                  modifier = Modifier.size(24.dp)
+                ) {
+                  Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = Color.Red.copy(0.7f), modifier = Modifier.size(15.dp))
+                }
               }
             }
 
@@ -7871,6 +7881,12 @@ fun AdminRoomManagementScreen(
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
               Text("Occupied Beds", fontSize = 11.sp, color = Color.Gray)
               Text("${room.occupied}", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFC62828))
+            }
+            if (room.monthlyRent > 0) {
+              Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text("Monthly Rent", fontSize = 11.sp, color = Color.Gray)
+                Text("₹${room.monthlyRent.toInt()}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+              }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -7900,6 +7916,16 @@ fun AdminRoomManagementScreen(
         }
       }
     }
+  }
+  }
+
+  if (editingRoom != null) {
+    AddRoomDialog(
+      rooms = rooms,
+      roomToEdit = editingRoom,
+      onDismiss = { editingRoom = null },
+      showToast = showToast
+    )
   }
 
   if (viewingRoomBeds != null) {
@@ -9144,7 +9170,6 @@ fun HostelFeesPanel(
 
   var selectedReceipt by remember { mutableStateOf<IncomeRecord?>(null) }
   var showUploadProofDialog by remember { mutableStateOf(false) }
-  var showChoosePaymentAppDialog by remember { mutableStateOf(false) }
   var showQrCodeDialog by remember { mutableStateOf(false) }
   var isUpiExpanded by remember { mutableStateOf(true) }
   var showFullScreenshotDialog by remember { mutableStateOf(false) }
@@ -9165,8 +9190,8 @@ fun HostelFeesPanel(
   val isPaid = paymentStatus == "Paid"
   val isPendingVerification = paymentStatus == "Pending Verification" || paymentStatus == "Awaiting Cash Payment"
   val isRejected = paymentStatus == "Rejected"
-  val monthlyFeeAmount = currentStudent?.monthlyFee ?: "5,000"
-  val rawFeeVal = monthlyFeeAmount.replace(",", "").toDoubleOrNull() ?: 5000.0
+  val rawFeeVal = (currentStudent?.monthlyFee?.replace(",", "")?.toDoubleOrNull() ?: 5000.0).let { if (it <= 0) 5000.0 else it }
+  val monthlyFeeAmount = String.format(java.util.Locale.US, "%,.0f", rawFeeVal)
 
   if (selectedReceipt != null) {
     PaymentReceiptDialog(
@@ -9237,72 +9262,6 @@ fun HostelFeesPanel(
           Text("Cancel")
         }
       }
-    )
-  }
-
-  if (showChoosePaymentAppDialog) {
-    AlertDialog(
-      onDismissRequest = { showChoosePaymentAppDialog = false },
-      title = {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Icon(Icons.Rounded.Payments, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-          Text("Choose Payment UPI App", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        }
-      },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text("Select your preferred UPI app to pay ₹$monthlyFeeAmount for August 2026:", fontSize = 12.sp, color = Color.Gray)
-
-          val note = "Hostel Fee August 2026 - ${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"})"
-          val refNo = "SVPG-${System.currentTimeMillis() % 100000}"
-          val upiId = paymentSettings.upiId.ifBlank { "9381041932@ybl" }
-          val receiverName = paymentSettings.receiverName.ifBlank { "SRI VINAYAKA PG" }
-          val upiUriStr = "upi://pay?pa=$upiId&pn=${Uri.encode(receiverName)}&am=$rawFeeVal&tn=${Uri.encode(note)}&tr=$refNo&cu=INR"
-
-          val appOptions = listOf(
-            Triple("Google Pay", "com.google.android.apps.nbu.paisa.user", Color(0xFF1A73E8)),
-            Triple("PhonePe", "com.phonepe.app", Color(0xFF5F259F)),
-            Triple("Paytm", "net.one97.paytm", Color(0xFF002E6E)),
-            Triple("BHIM UPI", "in.org.npci.upiapp", Color(0xFF007A33)),
-            Triple("Other Installed UPI Apps", "", Color(0xFF14824C))
-          )
-
-          appOptions.forEach { (appName, pkg, btnColor) ->
-            Button(
-              onClick = {
-                showChoosePaymentAppDialog = false
-                hasRedirectedUpi = true
-                try {
-                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr))
-                  if (pkg.isNotEmpty()) {
-                    intent.setPackage(pkg)
-                  }
-                  context.startActivity(intent)
-                } catch (e: Exception) {
-                  try {
-                    val chooser = Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr)), "Pay ₹$monthlyFeeAmount via UPI")
-                    context.startActivity(chooser)
-                  } catch (e2: Exception) {
-                    showToast("UPI app not found. Please copy UPI ID: $upiId")
-                  }
-                }
-                showUploadProofDialog = true
-              },
-              colors = ButtonDefaults.buttonColors(containerColor = btnColor),
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth()
-            ) {
-              Text(appName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-          }
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { showChoosePaymentAppDialog = false }) {
-          Text("Cancel")
-        }
-      },
-      confirmButton = {}
     )
   }
 
@@ -9632,7 +9591,7 @@ fun HostelFeesPanel(
       }
     }
 
-    // Payment Methods Section (Matching requested design)
+    // Payment Methods Section
     Text(
       text = "Payment Methods",
       fontSize = 20.sp,
@@ -9640,6 +9599,7 @@ fun HostelFeesPanel(
       color = MaterialTheme.colorScheme.onSurface
     )
 
+    // Option 1: UPI
     Card(
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
       shape = RoundedCornerShape(20.dp),
@@ -9651,7 +9611,7 @@ fun HostelFeesPanel(
         modifier = Modifier.padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
       ) {
-        // Card Header Row (UPI Logo + Mini App Logos + Expand Chevron)
+        // UPI Header Row
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -9663,70 +9623,31 @@ fun HostelFeesPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
           ) {
-            // Stylized UPI Emblem
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Box(
+              modifier = Modifier
+                .size(32.dp)
+                .background(Color(0xFFE8F5E9), RoundedCornerShape(8.dp)),
+              contentAlignment = Alignment.Center
             ) {
-              Box(
-                modifier = Modifier
-                  .size(26.dp)
-                  .background(Color(0xFFF1F5F9), RoundedCornerShape(6.dp)),
-                contentAlignment = Alignment.Center
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Payments,
-                  contentDescription = null,
-                  tint = Color(0xFF14824C),
-                  modifier = Modifier.size(18.dp)
-                )
-              }
-              Column {
-                Text(
-                  text = "UPI",
-                  fontSize = 18.sp,
-                  fontWeight = FontWeight.Black,
-                  letterSpacing = 1.sp,
-                  color = Color(0xFF1E293B)
-                )
-                Text(
-                  text = "UNIFIED PAYMENTS INTERFACE",
-                  fontSize = 7.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = Color.Gray
-                )
-              }
+              Icon(
+                imageVector = Icons.Rounded.Payments,
+                contentDescription = null,
+                tint = Color(0xFF14824C),
+                modifier = Modifier.size(20.dp)
+              )
             }
-
-            // Mini App Logos Badges
-            Row(
-              horizontalArrangement = Arrangement.spacedBy((-4).dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Box(
-                modifier = Modifier
-                  .size(22.dp)
-                  .background(Color(0xFF5F259F), CircleShape),
-                contentAlignment = Alignment.Center
-              ) {
-                Text("पे", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-              }
-              Box(
-                modifier = Modifier
-                  .size(22.dp)
-                  .background(Color(0xFF1A73E8), CircleShape),
-                contentAlignment = Alignment.Center
-              ) {
-                Text("G", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-              }
-              Box(
-                modifier = Modifier
-                  .size(22.dp)
-                  .background(Color(0xFF002E6E), CircleShape),
-                contentAlignment = Alignment.Center
-              ) {
-                Text("P", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-              }
+            Column {
+              Text(
+                text = "1. UPI",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF1E293B)
+              )
+              Text(
+                text = "Google Pay, PhonePe, Paytm, BHIM UPI",
+                fontSize = 11.sp,
+                color = Color.Gray
+              )
             }
           }
 
@@ -9744,110 +9665,203 @@ fun HostelFeesPanel(
 
         if (isUpiExpanded) {
           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // 1. Pay by any UPI App
-            Surface(
-              shape = RoundedCornerShape(16.dp),
-              border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-              color = Color.White,
+            // Large & Clearly Visible "Pay by Any UPI App" Button
+            Button(
+              onClick = {
+                val upiId = paymentSettings.upiId.ifBlank { "9381041932-3@ybl" }.trim()
+                val receiverName = paymentSettings.receiverName.ifBlank { "SRI VINAYAKA PG" }.trim()
+                val formattedAmount = String.format(java.util.Locale.US, "%.2f", rawFeeVal)
+                val note = "Hostel Fee $currentMonth - ${currentStudent?.name ?: "Student"}"
+                val refNo = "SVPG-${currentStudent?.id ?: "S100"}-${System.currentTimeMillis() % 100000}"
+                val upiUriStr = "upi://pay?pa=$upiId&pn=${Uri.encode(receiverName)}&am=$formattedAmount&cu=INR&tn=${Uri.encode(note)}&tr=$refNo"
+
+                hasRedirectedUpi = true
+                try {
+                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr))
+                  context.startActivity(intent)
+                } catch (e: Exception) {
+                  try {
+                    val chooser = Intent.createChooser(
+                      Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr)),
+                      "Pay ₹$monthlyFeeAmount via UPI"
+                    )
+                    context.startActivity(chooser)
+                  } catch (e2: Exception) {
+                    showToast("UPI app not found. Please copy UPI ID: $upiId")
+                  }
+                }
+                showUploadProofDialog = true
+              },
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF14824C)),
               modifier = Modifier
                 .fillMaxWidth()
-                .clickable {
-                  showChoosePaymentAppDialog = true
-                }
+                .height(54.dp)
             ) {
               Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.Center
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                  Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFF8FAFC),
-                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                    modifier = Modifier.size(42.dp)
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Icon(
-                        imageVector = Icons.Rounded.Send,
-                        contentDescription = null,
-                        tint = Color(0xFF0F172A),
-                        modifier = Modifier.size(20.dp)
-                      )
-                    }
-                  }
-                  Text(
-                    text = "Pay by any UPI App",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF1E293B)
-                  )
-                }
-
-                Icon(
-                  imageVector = Icons.Rounded.ChevronRight,
-                  contentDescription = null,
-                  tint = Color(0xFF64748B),
-                  modifier = Modifier.size(24.dp)
+                Icon(Icons.Rounded.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                  text = "Pay by Any UPI App",
+                  fontSize = 16.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = Color.White
                 )
               }
             }
 
-            // 2. Pay by UPI QR
-            Surface(
-              shape = RoundedCornerShape(16.dp),
-              border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-              color = Color.White,
+            // Option 2: Pay by UPI QR Code
+            OutlinedButton(
+              onClick = { showQrCodeDialog = true },
+              shape = RoundedCornerShape(14.dp),
               modifier = Modifier
                 .fillMaxWidth()
-                .clickable {
-                  showQrCodeDialog = true
-                }
+                .height(48.dp)
             ) {
               Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.Center
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                  Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFF8FAFC),
-                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                    modifier = Modifier.size(42.dp)
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Icon(
-                        imageVector = Icons.Rounded.QrCode2,
-                        contentDescription = null,
-                        tint = Color(0xFF0F172A),
-                        modifier = Modifier.size(22.dp)
-                      )
-                    }
-                  }
-                  Text(
-                    text = "Pay by UPI QR",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF1E293B)
-                  )
-                }
-
-                Icon(
-                  imageVector = Icons.Rounded.ChevronRight,
-                  contentDescription = null,
-                  tint = Color(0xFF64748B),
-                  modifier = Modifier.size(24.dp)
+                Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                  text = "Pay by UPI QR Code",
+                  fontSize = 14.sp,
+                  fontWeight = FontWeight.SemiBold
                 )
               }
             }
           }
+        }
+      }
+    }
+
+    // Option 2: Cash
+    Card(
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      shape = RoundedCornerShape(20.dp),
+      border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+      elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      Column(
+        modifier = Modifier.padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Box(
+              modifier = Modifier
+                .size(32.dp)
+                .background(Color(0xFFFFF3E0), RoundedCornerShape(8.dp)),
+              contentAlignment = Alignment.Center
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Payments,
+                contentDescription = null,
+                tint = Color(0xFFE65100),
+                modifier = Modifier.size(20.dp)
+              )
+            }
+            Column {
+              Text(
+                text = "2. Cash",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF1E293B)
+              )
+              Text(
+                text = "Pay in person at the hostel office",
+                fontSize = 11.sp,
+                color = Color.Gray
+              )
+            }
+          }
+        }
+
+        Button(
+          onClick = {
+            if (isPaid) {
+              showToast("Hostel fee for $currentMonth is already Paid!")
+              return@Button
+            }
+            if (currentMonthVerification?.status == "Awaiting Cash Payment") {
+              showToast("Cash payment request is already pending verification at office.")
+              return@Button
+            }
+
+            val currentDateStr = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+            val newCashPv = PaymentVerification(
+              id = "PV_${System.currentTimeMillis()}",
+              studentId = currentStudent?.id ?: "S100",
+              studentName = currentStudent?.name ?: "Student",
+              studentMobile = currentStudent?.phone ?: "",
+              roomNo = currentStudent?.room ?: "102",
+              bedNo = currentStudent?.bed ?: "Bed 1",
+              pgCategory = currentStudent?.pgCategory ?: "Boys PG",
+              month = currentMonth,
+              amount = rawFeeVal,
+              utrNumber = "CASH-${System.currentTimeMillis() % 100000}",
+              screenshotUrl = "",
+              remarks = "Cash payment requested at office",
+              paymentMethod = "Cash",
+              status = "Awaiting Cash Payment",
+              uploadDate = currentDateStr
+            )
+
+            scope.launch {
+              withContext(kotlinx.coroutines.Dispatchers.IO) {
+                SupabaseRepository.savePaymentVerification(newCashPv)
+
+                val notif = StudentNotification(
+                  id = "NOTIF_${System.currentTimeMillis()}",
+                  category = "Cash Payment Request",
+                  title = "New Cash Payment Request 💵",
+                  message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) requested cash payment of ₹${rawFeeVal.toInt()} for $currentMonth.",
+                  dateTime = currentDateStr,
+                  isRead = false
+                )
+                SupabaseRepository.saveNotification(notif)
+              }
+
+              if (paymentVerificationsList is MutableList<PaymentVerification>) {
+                val idx = paymentVerificationsList.indexOfFirst { it.id == newCashPv.id }
+                if (idx != -1) {
+                  paymentVerificationsList[idx] = newCashPv
+                } else {
+                  paymentVerificationsList.add(0, newCashPv)
+                }
+              }
+
+              showToast("💵 Cash payment request created! Please pay ₹$monthlyFeeAmount at the hostel office.")
+            }
+          },
+          shape = RoundedCornerShape(12.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = if (currentMonthVerification?.status == "Awaiting Cash Payment") Color(0xFFE65100) else Color(0xFF1E293B)
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+        ) {
+          Icon(Icons.Rounded.Payments, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = if (currentMonthVerification?.status == "Awaiting Cash Payment") "Awaiting Cash Payment Confirmation" else "Pay by Cash",
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp
+          )
         }
       }
     }
@@ -10552,13 +10566,14 @@ fun AdminCashPaymentsTab(
                 if (amt >= pv.amount) {
                   showToast("Amount equals full fee. Marked as full payment.")
                 }
+                val currentDateStr = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
                 val receiptNo = "SVPG-2026-${(100000..999999).random()}"
                 val newIncome = IncomeRecord(
                   id = "INC_${System.currentTimeMillis()}",
                   studentName = pv.studentName,
                   category = "Partial Fee",
                   amount = amt,
-                  date = "29 Jul 2026",
+                  date = currentDateStr,
                   paymentMode = "Cash",
                   pgCategory = pv.pgCategory,
                   receiptNo = receiptNo,
@@ -10609,12 +10624,13 @@ fun AdminCashPaymentsTab(
             Button(
               onClick = {
                 val amt = amountReceivedInput.toDoubleOrNull() ?: pv.amount
+                val currentDateStr = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
                 val receiptNo = "SVPG-2026-${(100000..999999).random()}"
 
                 val updatedPv = pv.copy(
                   status = "Paid",
                   approvedBy = adminName,
-                  approvalDate = "29 Jul 2026",
+                  approvalDate = currentDateStr,
                   receiptNo = receiptNo,
                   amount = amt,
                   paymentMethod = "Cash"
@@ -10625,7 +10641,7 @@ fun AdminCashPaymentsTab(
                   studentName = pv.studentName,
                   category = "Monthly Fee",
                   amount = amt,
-                  date = "29 Jul 2026",
+                  date = currentDateStr,
                   paymentMode = "Cash",
                   pgCategory = pv.pgCategory,
                   receiptNo = receiptNo,
@@ -12514,74 +12530,91 @@ fun AdminProfileScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
-        adminUsers.forEach { admin ->
-          Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
+        if (adminUsers.isEmpty()) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center
           ) {
-            Row(
-              modifier = Modifier.padding(12.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween
+            Text(
+              "No admins found",
+              fontSize = 13.sp,
+              fontWeight = FontWeight.SemiBold,
+              color = Color.Gray
+            )
+          }
+        } else {
+          adminUsers.forEach { admin ->
+            Card(
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth()
             ) {
               Row(
+                modifier = Modifier.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
               ) {
-                Box(
-                  modifier = Modifier
-                    .size(38.dp)
-                    .background(
-                      if (admin.role == "Super Admin") Color(0xFFFFD700).copy(0.2f) else Color(0xFF1565C0).copy(0.12f),
-                      CircleShape
-                    ),
-                  contentAlignment = Alignment.Center
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.weight(1f)
                 ) {
-                  Icon(
-                    imageVector = if (admin.role == "Super Admin") Icons.Rounded.VerifiedUser else Icons.Rounded.Person,
-                    contentDescription = admin.name,
-                    tint = if (admin.role == "Super Admin") Color(0xFFB78103) else Color(0xFF1565C0),
-                    modifier = Modifier.size(20.dp)
-                  )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(admin.name, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                    Surface(
-                      color = if (admin.role == "Super Admin") Color(0xFFFFF8E1) else Color(0xFFE3F2FD),
-                      shape = RoundedCornerShape(6.dp)
-                    ) {
-                      Text(
-                        admin.role,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (admin.role == "Super Admin") Color(0xFFB78103) else Color(0xFF1565C0),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                      )
-                    }
+                  Box(
+                    modifier = Modifier
+                      .size(38.dp)
+                      .background(
+                        if (admin.role == "Super Admin") Color(0xFFFFD700).copy(0.2f) else Color(0xFF1565C0).copy(0.12f),
+                        CircleShape
+                      ),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Icon(
+                      imageVector = if (admin.role == "Super Admin") Icons.Rounded.VerifiedUser else Icons.Rounded.Person,
+                      contentDescription = admin.name,
+                      tint = if (admin.role == "Super Admin") Color(0xFFB78103) else Color(0xFF1565C0),
+                      modifier = Modifier.size(20.dp)
+                    )
                   }
-                  Text("Mobile: ${admin.phone} • Status: ${admin.status}", fontSize = 10.sp, color = Color.Gray)
+                  Spacer(modifier = Modifier.width(10.dp))
+                  Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                      Text(admin.name, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                      Surface(
+                        color = if (admin.role == "Super Admin") Color(0xFFFFF8E1) else Color(0xFFE3F2FD),
+                        shape = RoundedCornerShape(6.dp)
+                      ) {
+                        Text(
+                          admin.role,
+                          fontSize = 9.sp,
+                          fontWeight = FontWeight.Bold,
+                          color = if (admin.role == "Super Admin") Color(0xFFB78103) else Color(0xFF1565C0),
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                      }
+                    }
+                    Text("Mobile: ${admin.phone} • Status: ${admin.status}", fontSize = 10.sp, color = Color.Gray)
+                  }
                 }
-              }
 
-              if (admin.role != "Super Admin" && isSuperAdmin) {
-                IconButton(
-                  onClick = {
-                    if (adminUsers.size <= 1) {
-                      showToast("Cannot delete the only remaining admin account!")
-                    } else {
+                if (admin.role != "Super Admin" && isSuperAdmin) {
+                  IconButton(
+                    onClick = {
                       adminUsers.remove(admin)
                       scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                         SupabaseRepository.deleteAdminUser(admin.id)
+                        val remote = SupabaseRepository.fetchAdminUsers()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                          adminUsers.clear()
+                          adminUsers.addAll(remote)
+                        }
                       }
                       showToast("Removed ${admin.name} from admin list")
-                    }
-                  },
-                  modifier = Modifier.size(28.dp)
-                ) {
-                  Icon(Icons.Rounded.Delete, contentDescription = "Delete Admin", tint = Color.Red, modifier = Modifier.size(16.dp))
+                    },
+                    modifier = Modifier.size(28.dp)
+                  ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete Admin", tint = Color.Red, modifier = Modifier.size(16.dp))
+                  }
                 }
               }
             }
@@ -12605,11 +12638,19 @@ fun AdminProfileScreen(
         editAdmin = null,
         onDismiss = { showAddAdminDialog = false },
         onSave = { savedAdmin ->
-          adminUsers.add(0, savedAdmin)
           scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            SupabaseRepository.saveAdminUser(savedAdmin)
+            val saved = SupabaseRepository.saveAdminUser(savedAdmin)
+            val remote = SupabaseRepository.fetchAdminUsers()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+              adminUsers.clear()
+              adminUsers.addAll(remote)
+              if (saved) {
+                showToast("Admin Added Successfully.")
+              } else {
+                showToast("Notice: Admin saved locally, Supabase sync notice.")
+              }
+            }
           }
-          showToast("Admin Added Successfully.")
           showAddAdminDialog = false
         }
       )
@@ -12889,16 +12930,30 @@ fun AdminRoomTransferScreen(
 @Composable
 fun AddRoomDialog(
   rooms: MutableList<Room>,
+  roomToEdit: Room? = null,
+  initialPgCategory: String = "Boys PG",
   onDismiss: () -> Unit,
   showToast: (String) -> Unit
 ) {
-  var roomNumber by remember { mutableStateOf("") }
-  var pgCategory by remember { mutableStateOf("Boys PG") }
-  var floor by remember { mutableStateOf("1st Floor") }
-  var capacityInput by remember { mutableStateOf("3") }
-  var roomStatus by remember { mutableStateOf("Active") }
-  var description by remember { mutableStateOf("") }
+  val isEditing = roomToEdit != null
+  var roomNumber by remember { mutableStateOf(roomToEdit?.number ?: "") }
+  var pgCategory by remember { mutableStateOf(roomToEdit?.pgCategory ?: initialPgCategory) }
+  var floor by remember { mutableStateOf(roomToEdit?.floor ?: "1st Floor") }
+  var capacityInput by remember { mutableStateOf(roomToEdit?.capacity?.toString() ?: "3") }
+  var sharingTypeInput by remember { mutableStateOf(roomToEdit?.sharingType ?: if (isEditing) "${roomToEdit?.capacity} Sharing" else "3 Sharing") }
+  var monthlyRentInput by remember { mutableStateOf(if ((roomToEdit?.monthlyRent ?: 0.0) > 0) roomToEdit?.monthlyRent?.toInt()?.toString() ?: "" else "") }
+  var roomStatus by remember { mutableStateOf(roomToEdit?.status ?: "Available") }
+  var isSubmitting by remember { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
+
+  LaunchedEffect(capacityInput) {
+    val cap = capacityInput.toIntOrNull()
+    if (cap != null && cap > 0) {
+      if (sharingTypeInput.isBlank() || sharingTypeInput.endsWith("Sharing")) {
+        sharingTypeInput = "$cap Sharing"
+      }
+    }
+  }
 
   Dialog(onDismissRequest = onDismiss) {
     Card(
@@ -12920,8 +12975,16 @@ fun AddRoomDialog(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.AddHomeWork, contentDescription = null, tint = Color(0xFF1565C0))
-            Text("Add New Room", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            Icon(
+              if (isEditing) Icons.Rounded.Edit else Icons.Rounded.AddHomeWork,
+              contentDescription = null,
+              tint = Color(0xFF1565C0)
+            )
+            Text(
+              if (isEditing) "Edit Room ${roomToEdit?.number}" else "Add New Room",
+              fontSize = 18.sp,
+              fontWeight = FontWeight.ExtraBold
+            )
           }
           IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
             Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
@@ -12930,12 +12993,14 @@ fun AddRoomDialog(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
-        // Room Number (Required)
+        // Room Number
         OutlinedTextField(
           value = roomNumber,
-          onValueChange = { roomNumber = it },
-          label = { Text("Room Number (Required) *") },
-          placeholder = { Text("e.g. 101, 202, G102") },
+          onValueChange = { if (!isEditing) roomNumber = it },
+          readOnly = isEditing,
+          enabled = !isEditing,
+          label = { Text("Room Number *") },
+          placeholder = { Text("e.g. 101, 202, 205, G102") },
           singleLine = true,
           shape = RoundedCornerShape(12.dp),
           modifier = Modifier.fillMaxWidth()
@@ -12980,8 +13045,31 @@ fun AddRoomDialog(
         OutlinedTextField(
           value = capacityInput,
           onValueChange = { capacityInput = it },
-          label = { Text("Room Capacity (Number of Beds) *") },
-          placeholder = { Text("e.g. 2, 3, 4") },
+          label = { Text("Room Capacity / Total Beds *") },
+          placeholder = { Text("e.g. 2, 3, 4, 5, 8, 10, 20") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          singleLine = true,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth()
+        )
+
+        // Sharing Type
+        OutlinedTextField(
+          value = sharingTypeInput,
+          onValueChange = { sharingTypeInput = it },
+          label = { Text("Sharing Type") },
+          placeholder = { Text("e.g. 5 Sharing, 8 Sharing, Single") },
+          singleLine = true,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth()
+        )
+
+        // Monthly Rent (₹)
+        OutlinedTextField(
+          value = monthlyRentInput,
+          onValueChange = { monthlyRentInput = it },
+          label = { Text("Monthly Rent (₹)") },
+          placeholder = { Text("e.g. 6000") },
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
           singleLine = true,
           shape = RoundedCornerShape(12.dp),
@@ -12991,14 +13079,22 @@ fun AddRoomDialog(
         // Room Status
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text("Room Status", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf("Active", "Inactive").forEach { st ->
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+          ) {
+            listOf("Available", "Full", "Maintenance", "Inactive").forEach { st ->
               FilterChip(
                 selected = roomStatus == st,
                 onClick = { roomStatus = st },
-                label = { Text(st, fontSize = 12.sp) },
+                label = { Text(st, fontSize = 11.sp) },
                 colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = if (st == "Active") Color(0xFF2E7D32) else Color.Gray,
+                  selectedContainerColor = when (st) {
+                    "Available" -> Color(0xFF2E7D32)
+                    "Full" -> Color(0xFFC62828)
+                    "Maintenance" -> Color(0xFFE65100)
+                    else -> Color.Gray
+                  },
                   selectedLabelColor = Color.White
                 )
               )
@@ -13006,64 +13102,128 @@ fun AddRoomDialog(
           }
         }
 
-        // Description (Optional)
-        OutlinedTextField(
-          value = description,
-          onValueChange = { description = it },
-          label = { Text("Description (Optional)") },
-          placeholder = { Text("e.g. AC Room with attached balcony") },
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(12.dp)
-        )
-
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.End,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          TextButton(onClick = onDismiss) {
+          TextButton(onClick = onDismiss, enabled = !isSubmitting) {
             Text("Cancel", color = Color.Gray)
           }
           Spacer(modifier = Modifier.width(8.dp))
           Button(
+            enabled = !isSubmitting,
             onClick = {
               val trimmedNo = roomNumber.trim()
               if (trimmedNo.isBlank()) {
                 showToast("Please enter a valid Room Number!")
                 return@Button
               }
-              if (rooms.any { it.number.equals(trimmedNo, ignoreCase = true) && it.pgCategory == pgCategory }) {
-                showToast("Room Number '$trimmedNo' already exists in $pgCategory!")
+              if (!isEditing && rooms.any { it.number.equals(trimmedNo, ignoreCase = true) }) {
+                showToast("Room Number '$trimmedNo' already exists!")
                 return@Button
               }
+
               val cap = capacityInput.toIntOrNull() ?: 0
               if (cap <= 0) {
                 showToast("Room capacity must be greater than 0!")
                 return@Button
               }
 
-              val newRoom = Room(
-                number = trimmedNo,
-                floor = floor,
-                capacity = cap,
-                occupied = 0,
-                status = if (roomStatus == "Active") "Available" else "Inactive",
-                pgCategory = pgCategory
-              )
-
-              rooms.add(0, newRoom)
-
-              scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                SupabaseRepository.saveRoom(newRoom)
+              val currentOccupied = roomToEdit?.occupied ?: 0
+              if (isEditing && cap < currentOccupied) {
+                showToast("Room capacity cannot be lower than the number of occupied beds.")
+                return@Button
               }
 
-              showToast("Room added successfully.")
-              onDismiss()
+              val rent = monthlyRentInput.toDoubleOrNull() ?: 0.0
+              val sType = sharingTypeInput.ifBlank { "$cap Sharing" }
+
+              val finalStatus = if (roomStatus == "Maintenance") "Maintenance"
+                else if (roomStatus == "Inactive") "Inactive"
+                else if (currentOccupied >= cap) "Full"
+                else "Available"
+
+              if (isEditing && roomToEdit != null) {
+                val updatedRoom = roomToEdit.copy(
+                  floor = floor,
+                  capacity = cap,
+                  status = finalStatus,
+                  pgCategory = pgCategory,
+                  sharingType = sType,
+                  monthlyRent = rent
+                )
+
+                isSubmitting = true
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                  val (success, errorMsg) = SupabaseRepository.saveRoomDetailed(updatedRoom, isEditing = true)
+                  val remoteRooms = SupabaseRepository.fetchRooms()
+                  kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (success) {
+                      if (remoteRooms.isNotEmpty()) {
+                        rooms.clear()
+                        rooms.addAll(remoteRooms)
+                      } else {
+                        val idx = rooms.indexOfFirst { it.number == roomToEdit.number }
+                        if (idx != -1) rooms[idx] = updatedRoom else rooms.add(updatedRoom)
+                      }
+                      showToast(errorMsg ?: "Room $trimmedNo updated successfully.")
+                      isSubmitting = false
+                      onDismiss()
+                    } else {
+                      showToast("Error updating room $trimmedNo: ${errorMsg ?: "Database save failed"}")
+                      isSubmitting = false
+                    }
+                  }
+                }
+              } else {
+                val newRoom = Room(
+                  number = trimmedNo,
+                  floor = floor,
+                  capacity = cap,
+                  occupied = 0,
+                  status = finalStatus,
+                  pgCategory = pgCategory,
+                  sharingType = sType,
+                  monthlyRent = rent
+                )
+
+                isSubmitting = true
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                  val (success, errorMsg) = SupabaseRepository.saveRoomDetailed(newRoom, isEditing = false)
+                  val remoteRooms = SupabaseRepository.fetchRooms()
+                  kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (success) {
+                      if (remoteRooms.isNotEmpty()) {
+                        rooms.clear()
+                        rooms.addAll(remoteRooms)
+                      } else {
+                        val existingIdx = rooms.indexOfFirst { it.number.equals(trimmedNo, ignoreCase = true) }
+                        if (existingIdx != -1) {
+                          rooms[existingIdx] = newRoom
+                        } else {
+                          rooms.add(0, newRoom)
+                        }
+                      }
+                      showToast(errorMsg ?: "Room $trimmedNo added successfully.")
+                      isSubmitting = false
+                      onDismiss()
+                    } else {
+                      showToast("Error adding room $trimmedNo: ${errorMsg ?: "Database save failed"}")
+                      isSubmitting = false
+                    }
+                  }
+                }
+              }
             },
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
             shape = RoundedCornerShape(12.dp)
           ) {
-            Text("Save Room", fontWeight = FontWeight.Bold)
+            if (isSubmitting) {
+              CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+              Text(if (isEditing) "Update Room" else "Save Room", fontWeight = FontWeight.Bold)
+            }
           }
         }
       }
@@ -13904,6 +14064,7 @@ fun AdminGroceryInventoryScreen(
   onBack: () -> Unit,
   showToast: (String) -> Unit
 ) {
+  val scope = rememberCoroutineScope()
   var showAddItemDialog by remember { mutableStateOf(false) }
   var editingGroceryItem by remember { mutableStateOf<GroceryItem?>(null) }
   var newItemName by remember { mutableStateOf("") }
@@ -13967,74 +14128,110 @@ fun AdminGroceryInventoryScreen(
       }
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      items(groceryList) { item ->
-        val isLowStock = item.quantity <= item.minThreshold
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          shape = RoundedCornerShape(14.dp),
-          border = BorderStroke(1.dp, if (isLowStock) Color.Red.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-          modifier = Modifier.fillMaxWidth()
+    if (groceryList.isEmpty()) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(24.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+          Icon(Icons.Rounded.ShoppingBag, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(32.dp))
+          Text("No grocery items added yet.", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.Gray)
+          Text("Click 'Add Stock' above to add your first grocery item.", fontSize = 11.sp, color = Color.LightGray)
+        }
+      }
+    } else {
+      LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(groceryList) { item ->
+          val isLowStock = item.quantity <= item.minThreshold
+          Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, if (isLowStock) Color.Red.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            modifier = Modifier.fillMaxWidth()
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(item.name, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                IconButton(
-                  onClick = { editingGroceryItem = item },
-                  modifier = Modifier.size(24.dp)
-                ) {
-                  Icon(Icons.Rounded.Edit, contentDescription = "Edit Item", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+            Row(
+              modifier = Modifier.padding(14.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(item.name, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                  IconButton(
+                    onClick = { editingGroceryItem = item },
+                    modifier = Modifier.size(24.dp)
+                  ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Edit Item", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                  }
+                  IconButton(
+                    onClick = {
+                      val itemId = item.id
+                      groceryList.remove(item)
+                      scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        SupabaseRepository.deleteGroceryItem(itemId)
+                      }
+                      showToast("Deleted ${item.name}")
+                    },
+                    modifier = Modifier.size(24.dp)
+                  ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete Item", tint = Color.Red, modifier = Modifier.size(16.dp))
+                  }
                 }
+                Text("Category: ${item.category} • Min Threshold: ${item.minThreshold} ${item.unit}", fontSize = 11.sp, color = Color.Gray)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                  "In Stock: ${item.quantity} ${item.unit}",
+                  fontSize = 13.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  color = if (isLowStock) Color.Red else Color(0xFF2E7D32)
+                )
+              }
+
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 IconButton(
                   onClick = {
-                    groceryList.remove(item)
-                    showToast("Deleted ${item.name}")
+                    if (item.quantity > 0) {
+                      val newQty = (item.quantity - 1.0).coerceAtLeast(0.0)
+                      val updatedItem = item.copy(quantity = newQty)
+                      val index = groceryList.indexOfFirst { it.id == item.id }
+                      if (index != -1) groceryList[index] = updatedItem
+                      scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        SupabaseRepository.saveGroceryItem(updatedItem)
+                      }
+                      showToast("Updated ${item.name} stock")
+                    }
                   },
-                  modifier = Modifier.size(24.dp)
+                  modifier = Modifier
+                    .size(32.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
                 ) {
-                  Icon(Icons.Rounded.Delete, contentDescription = "Delete Item", tint = Color.Red, modifier = Modifier.size(16.dp))
+                  Icon(Icons.Rounded.Remove, contentDescription = "Decrease", modifier = Modifier.size(16.dp))
                 }
-              }
-              Text("Category: ${item.category} • Min Threshold: ${item.minThreshold} ${item.unit}", fontSize = 11.sp, color = Color.Gray)
-              Spacer(modifier = Modifier.height(4.dp))
-              Text(
-                "In Stock: ${item.quantity} ${item.unit}",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = if (isLowStock) Color.Red else Color(0xFF2E7D32)
-              )
-            }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              IconButton(
-                onClick = {
-                  if (item.quantity > 0) {
-                    item.quantity = (item.quantity - 1).coerceAtLeast(0.0)
-                    showToast("Updated ${item.name} stock")
-                  }
-                },
-                modifier = Modifier
-                  .size(32.dp)
-                  .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-              ) {
-                Icon(Icons.Rounded.Remove, contentDescription = "Decrease", modifier = Modifier.size(16.dp))
-              }
-
-              IconButton(
-                onClick = {
-                  item.quantity += 5.0
-                  showToast("Added 5 ${item.unit} to ${item.name}")
-                },
-                modifier = Modifier
-                  .size(32.dp)
-                  .background(Color(0xFF1565C0).copy(alpha = 0.15f), CircleShape)
-              ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Increase", tint = Color(0xFF1565C0), modifier = Modifier.size(16.dp))
+                IconButton(
+                  onClick = {
+                    val newQty = item.quantity + 5.0
+                    val updatedItem = item.copy(quantity = newQty)
+                    val index = groceryList.indexOfFirst { it.id == item.id }
+                    if (index != -1) groceryList[index] = updatedItem
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                      SupabaseRepository.saveGroceryItem(updatedItem)
+                    }
+                    showToast("Added 5 ${item.unit} to ${item.name}")
+                  },
+                  modifier = Modifier
+                    .size(32.dp)
+                    .background(Color(0xFF1565C0).copy(alpha = 0.15f), CircleShape)
+                ) {
+                  Icon(Icons.Rounded.Add, contentDescription = "Increase", tint = Color(0xFF1565C0), modifier = Modifier.size(16.dp))
+                }
               }
             }
           }
@@ -14082,13 +14279,17 @@ fun AdminGroceryInventoryScreen(
                 }
                 val index = groceryList.indexOfFirst { it.id == targetItem.id }
                 if (index != -1) {
-                  groceryList[index] = targetItem.copy(
+                  val updatedItem = targetItem.copy(
                     name = editName,
                     category = editCategory,
                     quantity = editQty.toDoubleOrNull() ?: targetItem.quantity,
                     unit = editUnit.ifBlank { "kg" },
                     minThreshold = editThreshold.toDoubleOrNull() ?: targetItem.minThreshold
                   )
+                  groceryList[index] = updatedItem
+                  scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    SupabaseRepository.saveGroceryItem(updatedItem)
+                  }
                   showToast("Updated ${editName} successfully!")
                 }
                 editingGroceryItem = null
@@ -14130,16 +14331,18 @@ fun AdminGroceryInventoryScreen(
                   showToast("Please enter item name and quantity!")
                   return@Button
                 }
-                groceryList.add(
-                  GroceryItem(
-                    id = "G${groceryList.size + 1}",
-                    name = newItemName,
-                    category = newItemCategory,
-                    quantity = newItemQty.toDoubleOrNull() ?: 10.0,
-                    unit = newItemUnit.ifBlank { "kg" },
-                    minThreshold = newItemThreshold.toDoubleOrNull() ?: 5.0
-                  )
+                val newItem = GroceryItem(
+                  id = "G_${System.currentTimeMillis()}",
+                  name = newItemName,
+                  category = newItemCategory.ifBlank { "Grains" },
+                  quantity = newItemQty.toDoubleOrNull() ?: 10.0,
+                  unit = newItemUnit.ifBlank { "kg" },
+                  minThreshold = newItemThreshold.toDoubleOrNull() ?: 5.0
                 )
+                groceryList.add(newItem)
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                  SupabaseRepository.saveGroceryItem(newItem)
+                }
                 showToast("Grocery item added successfully!")
                 showAddItemDialog = false
                 newItemName = ""
@@ -14205,8 +14408,27 @@ fun AdminKitchenStockScreen(
       }
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      items(kitchenStockList) { stock ->
+    if (kitchenStockList.isEmpty()) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(24.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Icon(Icons.Rounded.Kitchen, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(32.dp))
+          Text("No kitchen stock items added yet.", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.Gray)
+          Text("Click 'Add Item' above to add kitchen essentials.", fontSize = 11.sp, color = Color.LightGray)
+        }
+      }
+    } else {
+      LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(kitchenStockList) { stock ->
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
           shape = RoundedCornerShape(16.dp),
@@ -14294,6 +14516,7 @@ fun AdminKitchenStockScreen(
         }
       }
     }
+  }
   }
 
   // Edit Kitchen Stock Dialog
@@ -15181,10 +15404,12 @@ fun AdminIncomeReportScreen(
     ).show()
   }
 
-  // Search and date filters
+  // Search, date, payment mode, and PG category filters
   var searchQuery by remember { mutableStateOf("") }
   var dateFilterMode by remember { mutableStateOf("All") } // "All", "Today", "This Month", "Date Search"
   var customDateQuery by remember { mutableStateOf("") }
+  var paymentMethodFilter by remember { mutableStateOf("All") } // "All", "Cash", "UPI", "Online"
+  var pgCategoryFilter by remember { mutableStateOf("All") } // "All", "Boys PG", "Girls PG"
 
   // Calculation totals
   val todayTotal = incomeList.filter { inc ->
@@ -15208,6 +15433,10 @@ fun AdminIncomeReportScreen(
       inc.paymentMode.contains(searchQuery, ignoreCase = true) ||
       inc.date.contains(searchQuery, ignoreCase = true) ||
       inc.receivedBy.contains(searchQuery, ignoreCase = true) ||
+      inc.remarks.contains(searchQuery, ignoreCase = true) ||
+      inc.roomNo.contains(searchQuery, ignoreCase = true) ||
+      inc.receiptNo.contains(searchQuery, ignoreCase = true) ||
+      inc.studentMobile.contains(searchQuery, ignoreCase = true) ||
       inc.amount.toString().contains(searchQuery)
 
     val matchesDate = when (dateFilterMode) {
@@ -15217,7 +15446,20 @@ fun AdminIncomeReportScreen(
       else -> true
     }
 
-    matchesSearch && matchesDate
+    val matchesMethod = when (paymentMethodFilter) {
+      "Cash" -> inc.paymentMode.equals("Cash", ignoreCase = true)
+      "UPI" -> inc.paymentMode.equals("UPI", ignoreCase = true)
+      "Online" -> !inc.paymentMode.equals("Cash", ignoreCase = true)
+      else -> true
+    }
+
+    val matchesPg = when (pgCategoryFilter) {
+      "Boys PG" -> inc.pgCategory.equals("Boys PG", ignoreCase = true)
+      "Girls PG" -> inc.pgCategory.equals("Girls PG", ignoreCase = true)
+      else -> true
+    }
+
+    matchesSearch && matchesDate && matchesMethod && matchesPg
   }
 
   val filteredIncomeTotal = filteredIncome.sumOf { it.amount }
@@ -15436,6 +15678,43 @@ fun AdminIncomeReportScreen(
           ) {
             Text("Today", fontSize = 11.sp, fontWeight = FontWeight.Bold)
           }
+        }
+      }
+
+      // Payment Method & PG Category Filter Chips
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        listOf("All", "Cash", "UPI", "Online").forEach { method ->
+          val isSel = paymentMethodFilter == method
+          FilterChip(
+            selected = isSel,
+            onClick = { paymentMethodFilter = method },
+            label = { Text(method, fontSize = 10.sp, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium) },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = if (method == "Cash") Color(0xFFE65100) else Color(0xFF1565C0),
+              selectedLabelColor = Color.White
+            ),
+            shape = RoundedCornerShape(10.dp)
+          )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        listOf("All", "Boys PG", "Girls PG").forEach { pg ->
+          val isSel = pgCategoryFilter == pg
+          FilterChip(
+            selected = isSel,
+            onClick = { pgCategoryFilter = pg },
+            label = { Text(if (pg == "Boys PG") "👦 Boys" else if (pg == "Girls PG") "👧 Girls" else "🏢 All", fontSize = 10.sp, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium) },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = if (pg == "Girls PG") Color(0xFFC2185B) else Color(0xFF2E7D32),
+              selectedLabelColor = Color.White
+            ),
+            shape = RoundedCornerShape(10.dp)
+          )
         }
       }
     }
@@ -16085,7 +16364,6 @@ fun AdminManagementScreen(
                       }
                     }
                     Text("Mobile: ${admin.phone}", fontSize = 12.sp, color = Color.Gray)
-                    Text("Email: ${admin.email}", fontSize = 11.sp, color = Color.Gray)
                   }
                 }
 
@@ -16160,15 +16438,16 @@ fun AdminManagementScreen(
                 IconButton(
                   onClick = {
                     if (isSuperAdmin) {
-                      if (adminUsers.size <= 1) {
-                        showToast("Cannot delete the only remaining admin account!")
-                      } else {
-                        adminUsers.remove(admin)
-                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                          SupabaseRepository.deleteAdminUser(admin.id)
+                      adminUsers.remove(admin)
+                      scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        SupabaseRepository.deleteAdminUser(admin.id)
+                        val remote = SupabaseRepository.fetchAdminUsers()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                          adminUsers.clear()
+                          adminUsers.addAll(remote)
                         }
-                        showToast("Admin Account Deleted Successfully.")
                       }
+                      showToast("Admin Account Deleted Successfully.")
                     } else {
                       showToast("Permission Denied: Only Super Admin can delete admin accounts.")
                     }
@@ -16190,18 +16469,22 @@ fun AdminManagementScreen(
         editAdmin = editingAdmin,
         onDismiss = { showAddAdminDialog = false },
         onSave = { savedAdmin ->
-          if (editingAdmin != null) {
-            val idx = adminUsers.indexOfFirst { it.id == savedAdmin.id }
-            if (idx != -1) {
-              adminUsers[idx] = savedAdmin
-            }
-            showToast("Admin details updated successfully.")
-          } else {
-            adminUsers.add(0, savedAdmin)
-            showToast("New Admin Account Added Successfully.")
-          }
           scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            SupabaseRepository.saveAdminUser(savedAdmin)
+            val saved = SupabaseRepository.saveAdminUser(savedAdmin)
+            val remote = SupabaseRepository.fetchAdminUsers()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+              adminUsers.clear()
+              adminUsers.addAll(remote)
+              if (saved) {
+                if (editingAdmin != null) {
+                  showToast("Admin details updated successfully.")
+                } else {
+                  showToast("New Admin Account Added Successfully.")
+                }
+              } else {
+                showToast("Notice: Admin saved locally, cloud sync notice.")
+              }
+            }
           }
           showAddAdminDialog = false
         }
@@ -16220,6 +16503,9 @@ fun AdminManagementScreen(
         onDismiss = { resettingPasswordAdmin = null },
         onReset = { newPassword ->
           admin.password = newPassword
+          scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            SupabaseRepository.saveAdminUser(admin)
+          }
           showToast("Password for ${admin.name} reset successfully!")
           resettingPasswordAdmin = null
         }
@@ -16236,26 +16522,24 @@ fun AddAdminFormDialog(
 ) {
   var fullName by remember { mutableStateOf(editAdmin?.name ?: "") }
   var mobileNumber by remember { mutableStateOf(editAdmin?.phone ?: "") }
-  var password by remember { mutableStateOf(editAdmin?.password ?: "Admin@123") }
-  var confirmPassword by remember { mutableStateOf(editAdmin?.password ?: "Admin@123") }
+  var password by remember { mutableStateOf(editAdmin?.password ?: "") }
+  var confirmPassword by remember { mutableStateOf(editAdmin?.password ?: "") }
   var isPasswordVisible by remember { mutableStateOf(false) }
   var isConfirmPasswordVisible by remember { mutableStateOf(false) }
   var selectedRole by remember { mutableStateOf(editAdmin?.role ?: "Admin") }
 
-  var dateOfBirth by remember { mutableStateOf(editAdmin?.dob ?: "15/08/1990") }
+  var dateOfBirth by remember { mutableStateOf(editAdmin?.dob ?: "") }
   var gender by remember { mutableStateOf(editAdmin?.gender ?: "Male") }
-  var emailAddress by remember { mutableStateOf(editAdmin?.email ?: "") }
-  var aadhaarNumber by remember { mutableStateOf(editAdmin?.aadhaar ?: "") }
   var profilePhotoUploaded by remember { mutableStateOf(editAdmin?.photoUrl?.isNotBlank() ?: false) }
 
   var houseNo by remember { mutableStateOf(editAdmin?.houseNo ?: "") }
   var street by remember { mutableStateOf(editAdmin?.street ?: "") }
-  var villageTown by remember { mutableStateOf(editAdmin?.villageTown ?: "Hyderabad") }
-  var mandal by remember { mutableStateOf(editAdmin?.mandal ?: "Serilingampally") }
-  var district by remember { mutableStateOf(editAdmin?.district ?: "Rangareddy") }
-  var state by remember { mutableStateOf(editAdmin?.state ?: "Telangana") }
-  var country by remember { mutableStateOf(editAdmin?.country ?: "India") }
-  var pincode by remember { mutableStateOf(editAdmin?.pincode ?: "500081") }
+  var villageTown by remember { mutableStateOf(editAdmin?.villageTown ?: "") }
+  var mandal by remember { mutableStateOf(editAdmin?.mandal ?: "") }
+  var district by remember { mutableStateOf(editAdmin?.district ?: "") }
+  var state by remember { mutableStateOf(editAdmin?.state ?: "") }
+  var country by remember { mutableStateOf(editAdmin?.country ?: "") }
+  var pincode by remember { mutableStateOf(editAdmin?.pincode ?: "") }
 
   var accountStatus by remember { mutableStateOf(editAdmin?.status ?: "Active") }
   var errorMessage by remember { mutableStateOf("") }
@@ -16415,17 +16699,6 @@ fun AddAdminFormDialog(
               Text("Personal Information", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1565C0))
 
               OutlinedTextField(
-                value = emailAddress,
-                onValueChange = { emailAddress = it },
-                label = { Text("Email Address") },
-                leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = "Email") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-              )
-
-              OutlinedTextField(
                 value = dateOfBirth,
                 onValueChange = { dateOfBirth = it },
                 label = { Text("Date of Birth (DD/MM/YYYY)") },
@@ -16451,17 +16724,6 @@ fun AddAdminFormDialog(
                   }
                 }
               }
-
-              OutlinedTextField(
-                value = aadhaarNumber,
-                onValueChange = { aadhaarNumber = it },
-                label = { Text("Aadhaar Number") },
-                leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = "Aadhaar") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-              )
 
               OutlinedButton(
                 onClick = { profilePhotoUploaded = !profilePhotoUploaded },
@@ -16618,8 +16880,6 @@ fun AddAdminFormDialog(
                   mobileNumber = ""
                   password = "Admin@123"
                   confirmPassword = "Admin@123"
-                  emailAddress = ""
-                  aadhaarNumber = ""
                 },
                 shape = RoundedCornerShape(12.dp)
               ) {
@@ -16654,8 +16914,8 @@ fun AddAdminFormDialog(
                     password = password,
                     dob = dateOfBirth,
                     gender = gender,
-                    email = emailAddress.ifBlank { "${fullName.lowercase().replace(" ", "")}@vinayaka.com" },
-                    aadhaar = aadhaarNumber,
+                    email = editAdmin?.email ?: "",
+                    aadhaar = editAdmin?.aadhaar ?: "",
                     photoUrl = if (profilePhotoUploaded) "uploaded" else "",
                     houseNo = houseNo,
                     street = street,
@@ -16719,10 +16979,8 @@ fun AdminDetailsDialog(admin: AdminUser, onDismiss: () -> Unit) {
 
         Text("Contact & Personal Details", fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text("• Mobile: ${admin.phone}", fontSize = 12.sp)
-        Text("• Email: ${admin.email}", fontSize = 12.sp)
-        Text("• DOB: ${admin.dob}", fontSize = 12.sp)
-        Text("• Gender: ${admin.gender}", fontSize = 12.sp)
-        Text("• Aadhaar: ${admin.aadhaar}", fontSize = 12.sp)
+        if (admin.dob.isNotBlank()) Text("• DOB: ${admin.dob}", fontSize = 12.sp)
+        if (admin.gender.isNotBlank()) Text("• Gender: ${admin.gender}", fontSize = 12.sp)
 
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
