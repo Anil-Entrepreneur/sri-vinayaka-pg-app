@@ -58,6 +58,35 @@ fun PaymentScreen(
   val currentDateStr = remember {
     java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
   }
+
+  // Calculate dynamic due date for current student
+  val dueDayNumber = remember(currentStudent?.feeDueDate) {
+    val raw = currentStudent?.feeDueDate.orEmpty().trim()
+    val digits = raw.filter { it.isDigit() }
+    val day = digits.toIntOrNull() ?: 5
+    day.coerceIn(1, 28)
+  }
+
+  val formattedDueDateStr = remember(dueDayNumber) {
+    val cal = getIndianOrLocalCalendar()
+    val year = cal.get(java.util.Calendar.YEAR)
+    val monthName = java.text.SimpleDateFormat("MMMM", java.util.Locale.ENGLISH).format(cal.time)
+    val dayPadded = String.format(java.util.Locale.ENGLISH, "%02d", dueDayNumber)
+    "$dayPadded $monthName $year"
+  }
+
+  val isReminderActive = remember(dueDayNumber) {
+    val cal = getIndianOrLocalCalendar()
+    val todayDay = cal.get(java.util.Calendar.DAY_OF_MONTH)
+    todayDay >= (dueDayNumber - 5) && todayDay <= dueDayNumber
+  }
+
+  val isDateOverdue = remember(dueDayNumber) {
+    val cal = getIndianOrLocalCalendar()
+    val todayDay = cal.get(java.util.Calendar.DAY_OF_MONTH)
+    todayDay > dueDayNumber
+  }
+
   val cleanPhone = currentStudent?.phone?.replace(" ", "")?.replace("+91", "").orEmpty()
 
   // Find verification and income for current student and current month from Supabase live lists
@@ -96,7 +125,7 @@ fun PaymentScreen(
     currentMonthVerification?.status == "Pending Verification" || currentMonthVerification?.status == "Pending" -> "Pending Verification"
     currentMonthVerification?.status == "Awaiting Cash Payment" -> "Awaiting Cash Payment"
     currentMonthVerification?.status == "Rejected" -> "Rejected"
-    currentMonthVerification?.status == "Overdue" || currentStudent?.status.equals("Overdue", ignoreCase = true) -> "Overdue"
+    isDateOverdue || currentMonthVerification?.status == "Overdue" || currentStudent?.status.equals("Overdue", ignoreCase = true) -> "Overdue"
     else -> "Payment Required"
   }
 
@@ -158,17 +187,25 @@ fun PaymentScreen(
                 uploadDate = currentDateStr
               )
 
-              withContext(Dispatchers.IO) {
-                SupabaseRepository.savePaymentVerification(newPv)
-                val notif = StudentNotification(
-                  id = "NOTIF_${System.currentTimeMillis()}",
-                  category = "Cash Payment Request",
-                  title = "Cash Payment Requested 💵",
-                  message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) requested cash payment of ₹${rawFeeVal.toInt()} for $currentMonth.",
-                  dateTime = currentDateStr,
-                  isRead = false
-                )
-                SupabaseRepository.saveNotification(notif)
+              val (saveSuccess, saveError) = withContext(Dispatchers.IO) {
+                val res = SupabaseRepository.savePaymentVerificationResult(newPv)
+                if (res.first) {
+                  val notif = StudentNotification(
+                    id = "NOTIF_${System.currentTimeMillis()}",
+                    category = "Cash Payment Request",
+                    title = "Cash Payment Requested 💵",
+                    message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) requested cash payment of ₹${rawFeeVal.toInt()} for $currentMonth.",
+                    dateTime = currentDateStr,
+                    isRead = false
+                  )
+                  SupabaseRepository.saveNotification(notif)
+                }
+                res
+              }
+
+              if (!saveSuccess) {
+                showToast("❌ Cash request failed: $saveError")
+                return@launch
               }
 
               if (paymentVerificationsList is MutableList<PaymentVerification>) {
@@ -286,13 +323,19 @@ fun PaymentScreen(
             return@launch
           }
 
-          val uploadedUrl = withContext(Dispatchers.IO) {
-            SupabaseRepository.uploadPaymentScreenshot(
+          val (uploadedUrl, uploadError) = withContext(Dispatchers.IO) {
+            SupabaseRepository.uploadPaymentScreenshotResult(
               context = context,
               uriStr = rawScreenshot,
               studentId = currentStudent?.id.orEmpty(),
               paymentMonth = currentMonth
             )
+          }
+
+          if (rawScreenshot.isNotBlank() && uploadError != null) {
+            isUploadingProof = false
+            showToast("❌ Image upload failed: $uploadError")
+            return@launch
           }
 
           val newPv = PaymentVerification(
@@ -306,25 +349,33 @@ fun PaymentScreen(
             month = currentMonth,
             amount = rawFeeVal,
             utrNumber = utr.trim(),
-            screenshotUrl = uploadedUrl.ifBlank { "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c" },
+            screenshotUrl = uploadedUrl,
             remarks = remarks.trim(),
             paymentMethod = "UPI",
             status = "Pending Verification",
             uploadDate = currentDateStr
           )
 
-          withContext(Dispatchers.IO) {
-            SupabaseRepository.savePaymentVerification(newPv)
+          val (saveSuccess, saveError) = withContext(Dispatchers.IO) {
+            val res = SupabaseRepository.savePaymentVerificationResult(newPv)
+            if (res.first) {
+              val notif = StudentNotification(
+                id = "NOTIF_${System.currentTimeMillis()}",
+                category = "Payment Verification Request",
+                title = "New Payment Verification Request 💳",
+                message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) uploaded payment proof of ₹${rawFeeVal.toInt()} for $currentMonth.",
+                dateTime = currentDateStr,
+                isRead = false
+              )
+              SupabaseRepository.saveNotification(notif)
+            }
+            res
+          }
 
-            val notif = StudentNotification(
-              id = "NOTIF_${System.currentTimeMillis()}",
-              category = "Payment Verification Request",
-              title = "New Payment Verification Request 💳",
-              message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) uploaded payment proof of ₹${rawFeeVal.toInt()} for $currentMonth.",
-              dateTime = currentDateStr,
-              isRead = false
-            )
-            SupabaseRepository.saveNotification(notif)
+          if (!saveSuccess) {
+            isUploadingProof = false
+            showToast("❌ Submission failed: $saveError")
+            return@launch
           }
 
           if (paymentVerificationsList is MutableList<PaymentVerification>) {
@@ -468,7 +519,7 @@ fun PaymentScreen(
       }
     } else if (paymentStatus == "Payment Required") {
       Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
+        colors = CardDefaults.cardColors(containerColor = if (isReminderActive) Color(0xFFFFF3E0) else Color(0xFFF5F5F5)),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
       ) {
@@ -477,8 +528,14 @@ fun PaymentScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          Text("⚠️", fontSize = 16.sp)
-          Text("Your hostel fee for $currentMonth is due by 05 August 2026.", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFFE65100))
+          Text(if (isReminderActive) "⚠️" else "📅", fontSize = 16.sp)
+          Text(
+            if (isReminderActive) "Reminder: Your hostel fee for $currentMonth is due soon by $formattedDueDateStr."
+            else "Your hostel fee for $currentMonth is due by $formattedDueDateStr.",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (isReminderActive) Color(0xFFE65100) else Color.DarkGray
+          )
         }
       }
     }
@@ -543,7 +600,7 @@ fun PaymentScreen(
         ) {
           Column {
             Text("Due Date", fontSize = 10.sp, color = Color.Gray)
-            Text("05 August 2026", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(formattedDueDateStr, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
           }
           Column(horizontalAlignment = Alignment.End) {
             Text("Payment Method", fontSize = 10.sp, color = Color.Gray)

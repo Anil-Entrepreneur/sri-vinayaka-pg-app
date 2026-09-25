@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -156,16 +157,13 @@ object SupabaseRepository {
         try {
             val userJson = JSONObject().apply {
                 put("id", student.id)
-                put("name", student.name)
                 put("phone", student.phone)
                 put("password", student.password)
                 put("role", "Student")
-                put("status", student.accountStatus)
-                put("room", student.room)
             }
-            val updatedUsers = SupabaseManager.updateRecord("users", "id", student.id, userJson)
-            if (!updatedUsers) {
-                SupabaseManager.insertRecord("users", userJson)
+            val res = SupabaseManager.upsertRecord("users", "id", student.id, userJson)
+            if (!res.first) {
+                Log.e(TAG, "Error syncing login credentials to users table: ${res.second}")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error syncing login credentials to users table: ${e.message}")
@@ -432,25 +430,31 @@ object SupabaseRepository {
         return list
     }
 
-    suspend fun saveIncomeRecord(record: IncomeRecord): Boolean {
-        val json = JSONObject().apply {
-            put("id", record.id)
-            put("student_name", record.studentName)
-            put("category", record.category)
-            put("amount", record.amount)
-            put("date", record.date)
-            put("payment_mode", record.paymentMode)
-            put("pg_category", record.pgCategory)
-            put("receipt_no", record.receiptNo)
-            put("month", record.month)
-            put("room_no", record.roomNo)
-            put("bed_no", record.bedNo)
-            put("student_mobile", record.studentMobile)
-            put("received_by", record.receivedBy)
-            put("remarks", record.remarks)
-            put("status", record.status)
+    suspend fun saveIncomeRecord(record: IncomeRecord): Pair<Boolean, String> {
+        return try {
+            val dateStr = record.date.ifBlank {
+                java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+            }
+            val json = JSONObject().apply {
+                put("id", record.id)
+                if (record.studentName.isNotBlank()) put("student_name", record.studentName)
+                if (record.roomNo.isNotBlank()) put("room", record.roomNo) else put("room", JSONObject.NULL)
+                put("amount", record.amount)
+                put("payment_method", record.paymentMode.ifBlank { "Cash" })
+                put("date", dateStr)
+                if (record.receiptNo.isNotBlank()) put("receipt_number", record.receiptNo) else put("receipt_number", JSONObject.NULL)
+                if (record.pgCategory.isNotBlank()) put("pg_category", record.pgCategory)
+                if (record.remarks.isNotBlank()) put("remarks", record.remarks)
+            }
+            val res = SupabaseManager.upsertRecord("income", "id", record.id, json)
+            if (!res.first) {
+                Log.e(TAG, "Error saving income record: ${res.second}")
+            }
+            res
+        } catch (e: Exception) {
+            Log.e(TAG, "Error saving income record", e)
+            Pair(false, e.message ?: "Unknown error")
         }
-        return SupabaseManager.insertRecord("income", json) != null
     }
 
     // ==========================================================
@@ -766,8 +770,80 @@ object SupabaseRepository {
     }
 
     // ==========================================================
-    // 11. GALLERY & SLIDER
+    // 11. GALLERY & SLIDER STORAGE & DATABASE MANAGEMENT
     // ==========================================================
+    data class StorageUploadResult(
+        val success: Boolean,
+        val publicUrl: String = "",
+        val filePath: String = "",
+        val errorMessage: String = ""
+    )
+
+    suspend fun uploadImageToSupabaseStorage(
+        context: android.content.Context,
+        uri: android.net.Uri,
+        bucket: String = "gallery-images",
+        folder: String = "gallery"
+    ): StorageUploadResult = withContext(Dispatchers.IO) {
+        val cleanFolder = folder.ifBlank { bucket }.replace(" ", "_")
+        return@withContext CloudinaryConfig.uploadImageToCloudinary(
+            context = context,
+            uri = uri,
+            folder = cleanFolder
+        )
+    }
+
+    suspend fun deleteImageFromSupabaseStorage(
+        bucket: String = "gallery-images",
+        imageUrlOrPath: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (imageUrlOrPath.isBlank()) return@withContext true
+        try {
+            val marker = "/object/public/$bucket/"
+            val marker2 = "/object/$bucket/"
+            val relativePath = when {
+                imageUrlOrPath.contains(marker) -> imageUrlOrPath.substringAfter(marker)
+                imageUrlOrPath.contains(marker2) -> imageUrlOrPath.substringAfter(marker2)
+                else -> imageUrlOrPath.trimStart('/')
+            }
+
+            if (relativePath.isBlank() || relativePath.startsWith("http")) return@withContext false
+
+            val storageEndpoint = "${SupabaseConfig.storageUrl}/object/$bucket/$relativePath"
+            val requestBuilder = Request.Builder()
+                .url(storageEndpoint)
+                .delete()
+                .addHeader("apikey", SupabaseConfig.apiKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.apiKey}")
+
+            val client = okhttp3.OkHttpClient()
+            val response = client.newCall(requestBuilder.build()).execute()
+            response.use { resp ->
+                if (resp.isSuccessful) {
+                    Log.d(TAG, "Deleted storage object: $relativePath from bucket: $bucket")
+                    return@withContext true
+                } else {
+                    Log.w(TAG, "Storage deletion failed for $relativePath: HTTP ${resp.code}")
+                    return@withContext false
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Exception deleting image from storage: ${e.message}")
+            return@withContext false
+        }
+    }
+
+    private fun extractStorageErrorMessage(bodyStr: String): String {
+        return try {
+            if (bodyStr.trim().startsWith("{")) {
+                val json = JSONObject(bodyStr)
+                json.optStringSafe("message", json.optStringSafe("error", bodyStr))
+            } else bodyStr
+        } catch (_: Exception) {
+            bodyStr
+        }
+    }
+
     suspend fun fetchGallery(): List<GalleryPhoto> {
         return try {
             val jsonArray = SupabaseManager.getTable("gallery")
@@ -776,11 +852,10 @@ object SupabaseRepository {
                 val obj = jsonArray.getJSONObject(i)
                 val cat = obj.optStringSafe("category", "PG")
                 val rawRes = obj.optInt("drawable_res", 0)
-                val fallbackRes = getFallbackDrawableForCategory(cat, i)
                 list.add(
                     GalleryPhoto(
                         id = obj.optStringSafe("id", "G${i + 1}"),
-                        drawableRes = if (rawRes > 0) rawRes else fallbackRes,
+                        drawableRes = rawRes,
                         title = obj.optStringSafe("title", "PG Photo"),
                         desc = obj.optStringSafe("desc", "Sri Vinayaka PG"),
                         category = cat,
@@ -814,6 +889,13 @@ object SupabaseRepository {
 
     suspend fun deleteGalleryPhoto(id: String): Boolean {
         return SupabaseManager.deleteRecord("gallery", "id", id)
+    }
+
+    suspend fun deleteGalleryPhotoWithStorage(photo: GalleryPhoto): Boolean {
+        if (photo.imageUrl.isNotBlank()) {
+            deleteImageFromSupabaseStorage("gallery-images", photo.imageUrl)
+        }
+        return deleteGalleryPhoto(photo.id)
     }
 
     // ==========================================================
@@ -1070,80 +1152,214 @@ object SupabaseRepository {
         }
     }
 
+    suspend fun uploadImageToCloudflareR2(
+        context: android.content.Context,
+        uri: android.net.Uri,
+        studentId: String = "",
+        paymentId: String = "",
+        paymentMonth: String = ""
+    ): Pair<String, String?> = withContext(Dispatchers.IO) {
+        try {
+            val contentResolver = context.contentResolver
+            val inputStream = contentResolver.openInputStream(uri)
+                ?: return@withContext Pair("", "Unable to open the selected image file.")
+
+            val bytes = inputStream.use { it.readBytes() }
+            if (bytes.isEmpty()) {
+                return@withContext Pair("", "Selected image file is empty.")
+            }
+
+            val maxSizeBytes = 10 * 1024 * 1024
+            if (bytes.size > maxSizeBytes) {
+                return@withContext Pair("", "File size exceeds maximum limit of 10MB.")
+            }
+
+            val mimeType = contentResolver.getType(uri) ?: "image/jpeg"
+            val filename = "proof_${System.currentTimeMillis()}.jpg"
+
+            val functionUrl = "${SupabaseConfig.url}/functions/v1/r2-storage"
+            val payload = JSONObject().apply {
+                put("action", "get-upload-url")
+                put("student_id", studentId.ifBlank { "STUDENT" })
+                put("payment_id", paymentId.ifBlank { paymentMonth.ifBlank { "PAYMENT" }.replace(" ", "_") })
+                put("filename", filename)
+                put("content_type", mimeType)
+            }
+
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val requestBody = payload.toString().toRequestBody(mediaType)
+
+            val request = Request.Builder()
+                .url(functionUrl)
+                .post(requestBody)
+                .addHeader("apikey", SupabaseConfig.apiKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.apiKey}")
+                .addHeader("Content-Type", "application/json")
+                .build()
+
+            val client = OkHttpClient()
+            val response = client.newCall(request).execute()
+            val responseBodyStr = response.body?.string().orEmpty()
+
+            if (!response.isSuccessful) {
+                Log.w(TAG, "R2 Edge Function returned HTTP ${response.code}: $responseBodyStr")
+                return@withContext Pair("", "R2 Edge Function HTTP ${response.code}: $responseBodyStr")
+            }
+
+            val jsonRes = JSONObject(responseBodyStr)
+            val uploadUrl = jsonRes.optString("upload_url", "")
+            val imagePath = jsonRes.optString("image_path", "")
+
+            if (uploadUrl.isBlank() || imagePath.isBlank()) {
+                val err = jsonRes.optString("error", "Failed to get presigned upload URL from R2 Edge Function.")
+                return@withContext Pair("", err)
+            }
+
+            val r2PutRequest = Request.Builder()
+                .url(uploadUrl)
+                .put(bytes.toRequestBody(mimeType.toMediaTypeOrNull()))
+                .addHeader("Content-Type", mimeType)
+                .build()
+
+            val r2Response = client.newCall(r2PutRequest).execute()
+            if (r2Response.isSuccessful || r2Response.code in 200..299) {
+                Log.d(TAG, "Successfully uploaded image directly to Cloudflare R2: $imagePath")
+                Pair(imagePath, null)
+            } else {
+                val r2Err = "Cloudflare R2 direct upload failed with HTTP ${r2Response.code}"
+                Log.e(TAG, r2Err)
+                Pair("", r2Err)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in uploadImageToCloudflareR2", e)
+            Pair("", e.message ?: "Failed to upload image to Cloudflare R2")
+        }
+    }
+
+    suspend fun getSignedR2ViewUrl(imagePath: String): String = withContext(Dispatchers.IO) {
+        if (imagePath.isBlank() || imagePath.startsWith("http://") || imagePath.startsWith("https://")) {
+            return@withContext imagePath
+        }
+
+        return@withContext try {
+            val functionUrl = "${SupabaseConfig.url}/functions/v1/r2-storage"
+            val payload = JSONObject().apply {
+                put("action", "get-view-url")
+                put("image_path", imagePath)
+            }
+
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val requestBody = payload.toString().toRequestBody(mediaType)
+
+            val request = Request.Builder()
+                .url(functionUrl)
+                .post(requestBody)
+                .addHeader("apikey", SupabaseConfig.apiKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.apiKey}")
+                .addHeader("Content-Type", "application/json")
+                .build()
+
+            val client = OkHttpClient()
+            val response = client.newCall(request).execute()
+            val responseBodyStr = response.body?.string().orEmpty()
+
+            if (response.isSuccessful) {
+                val jsonRes = JSONObject(responseBodyStr)
+                jsonRes.optString("view_url", imagePath)
+            } else {
+                imagePath
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error getting signed R2 view URL", e)
+            imagePath
+        }
+    }
+
+    suspend fun getSignedSupabaseStorageUrl(
+        bucket: String = "payment-screenshots",
+        filePath: String,
+        expiresInSeconds: Int = 604800 // 7 days
+    ): String = withContext(Dispatchers.IO) {
+        if (filePath.isBlank()) return@withContext ""
+        if (filePath.startsWith("http://") || filePath.startsWith("https://")) return@withContext filePath
+        val cleanPath = filePath.removePrefix("$bucket/").removePrefix("/")
+        try {
+            val signEndpoint = "${SupabaseConfig.storageUrl}/object/sign/$bucket/$cleanPath"
+            val payload = JSONObject().apply {
+                put("expiresIn", expiresInSeconds)
+            }
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val requestBody = payload.toString().toRequestBody(mediaType)
+
+            val request = Request.Builder()
+                .url(signEndpoint)
+                .post(requestBody)
+                .addHeader("apikey", SupabaseConfig.apiKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.apiKey}")
+                .addHeader("Content-Type", "application/json")
+                .build()
+
+            val client = OkHttpClient()
+            val response = client.newCall(request).execute()
+            response.use { resp ->
+                if (resp.isSuccessful) {
+                    val responseStr = resp.body?.string().orEmpty()
+                    val json = JSONObject(responseStr)
+                    val signedPath = json.optString("signedURL", "")
+                    if (signedPath.isNotBlank()) {
+                        return@withContext "${SupabaseConfig.storageUrl}$signedPath"
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error generating signed URL for $bucket/$cleanPath", e)
+        }
+        return@withContext "${SupabaseConfig.storageUrl}/object/public/$bucket/$cleanPath"
+    }
+
+    suspend fun uploadPaymentScreenshotResult(
+        context: android.content.Context,
+        uriStr: String,
+        studentId: String = "",
+        paymentMonth: String = ""
+    ): Pair<String, String?> {
+        if (uriStr.isBlank()) return Pair("", null)
+        if (uriStr.startsWith("http://") || uriStr.startsWith("https://")) return Pair(uriStr, null)
+
+        return try {
+            val uri = android.net.Uri.parse(uriStr)
+
+            val cleanStudentId = studentId.ifBlank { "S101" }
+            val cleanPaymentId = paymentMonth.ifBlank { "pay_${System.currentTimeMillis()}" }.replace(" ", "_")
+
+            val uploadRes = CloudinaryConfig.uploadPaymentScreenshotViaEdgeFunction(
+                context = context,
+                uri = uri,
+                studentId = cleanStudentId,
+                paymentId = cleanPaymentId
+            )
+
+            if (uploadRes.success) {
+                Log.d(TAG, "Successfully uploaded payment screenshot to Cloudinary: ${uploadRes.publicUrl}")
+                Pair(uploadRes.publicUrl, null)
+            } else {
+                val err = uploadRes.errorMessage.ifBlank { "Cloudinary upload failed" }
+                Log.e(TAG, "Payment screenshot Cloudinary upload failed: $err")
+                Pair("", err)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error uploading payment screenshot to Cloudinary", e)
+            Pair("", e.message ?: "Failed to upload payment screenshot")
+        }
+    }
+
     suspend fun uploadPaymentScreenshot(
         context: android.content.Context,
         uriStr: String,
         studentId: String = "",
         paymentMonth: String = ""
     ): String {
-        if (uriStr.isBlank()) return ""
-        if (uriStr.startsWith("http://") || uriStr.startsWith("https://") || uriStr.startsWith("data:image/")) return uriStr
-
-        return try {
-            val uri = android.net.Uri.parse(uriStr)
-            val contentResolver = context.contentResolver
-            val inputStream = contentResolver.openInputStream(uri)
-            val bytes = inputStream?.readBytes()
-            inputStream?.close()
-
-            if (bytes != null && bytes.isNotEmpty()) {
-                val safeStuId = studentId.ifBlank { "general" }.replace(" ", "_")
-                val safeMonth = paymentMonth.ifBlank { "current" }.replace(" ", "_")
-                val fileName = "proof_${safeStuId}_${safeMonth}_${System.currentTimeMillis()}.jpg"
-                val mimeType = contentResolver.getType(uri) ?: "image/jpeg"
-
-                // Attempt upload to payment-proofs bucket first, then payments
-                val buckets = listOf("payment-proofs", "payments")
-                for (bucket in buckets) {
-                    try {
-                        val storageEndpoint = "${SupabaseConfig.storageUrl}/object/$bucket/$fileName"
-                        val requestBody = okhttp3.RequestBody.create(mimeType.toMediaTypeOrNull(), bytes)
-                        val requestBuilder = okhttp3.Request.Builder()
-                            .url(storageEndpoint)
-                            .post(requestBody)
-
-                        SupabaseConfig.getHeaders().forEach { (k, v) -> requestBuilder.addHeader(k, v) }
-                        val request = requestBuilder.build()
-
-                        val client = okhttp3.OkHttpClient()
-                        val response = client.newCall(request).execute()
-                        response.use {
-                            if (response.isSuccessful) {
-                                val publicUrl = "${SupabaseConfig.storageUrl}/object/public/$bucket/$fileName"
-                                Log.d(TAG, "Uploaded payment screenshot to Supabase Storage ($bucket): $publicUrl")
-                                return publicUrl
-                            }
-                        }
-                    } catch (eBucket: Exception) {
-                        Log.w(TAG, "Bucket $bucket upload attempt failed: ${eBucket.message}")
-                    }
-                }
-            }
-
-            // Fallback: Compress bitmap to base64 JPEG string so image is permanently readable by Admin
-            val bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver, uri))
-            } else {
-                @Suppress("DEPRECATION")
-                android.graphics.BitmapFactory.decodeStream(contentResolver.openInputStream(uri))
-            }
-            if (bitmap != null) {
-                val scaled = if (bitmap.width > 800 || bitmap.height > 800) {
-                    val scale = 800f / Math.max(bitmap.width, bitmap.height)
-                    android.graphics.Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true)
-                } else bitmap
-
-                val baos = java.io.ByteArrayOutputStream()
-                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, baos)
-                val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
-                "data:image/jpeg;base64,$b64"
-            } else {
-                uriStr
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error uploading payment screenshot", e)
-            uriStr
-        }
+        return uploadPaymentScreenshotResult(context, uriStr, studentId, paymentMonth).first
     }
 
     suspend fun fetchPaymentVerifications(): List<PaymentVerification> {
@@ -1168,11 +1384,11 @@ object SupabaseRepository {
                         remarks = obj.optStringSafe("remarks"),
                         paymentMethod = obj.optStringSafe("payment_method", obj.optStringSafe("paymentMethod", "UPI")),
                         status = obj.optStringSafe("status", "Pending Verification"),
-                        uploadDate = obj.optStringSafe("upload_date", obj.optStringSafe("uploadDate", "29 Jul 2026")),
+                        uploadDate = obj.optStringSafe("upload_date", obj.optStringSafe("uploadDate", obj.optStringSafe("submitted_date"))),
                         rejectionReason = obj.optStringSafe("rejection_reason", obj.optStringSafe("rejectionReason")),
-                        approvedBy = obj.optStringSafe("approved_by", obj.optStringSafe("approvedBy")),
-                        approvalDate = obj.optStringSafe("approval_date", obj.optStringSafe("approvalDate")),
-                        receiptNo = obj.optStringSafe("receipt_no", obj.optStringSafe("receiptNo")),
+                        approvedBy = obj.optStringSafe("approved_by", obj.optStringSafe("approvedBy", obj.optStringSafe("verified_by"))),
+                        approvalDate = obj.optStringSafe("approval_date", obj.optStringSafe("approvalDate", obj.optStringSafe("verified_date"))),
+                        receiptNo = obj.optStringSafe("receipt_no", obj.optStringSafe("receiptNo", obj.optStringSafe("receipt_number"))),
                         merchantOrderId = obj.optStringSafe("merchant_order_id", obj.optStringSafe("merchantOrderId", obj.optStringSafe("utr_number"))),
                         phonepeTxnId = obj.optStringSafe("phonepe_txn_id", obj.optStringSafe("phonepeTxnId"))
                     )
@@ -1185,35 +1401,115 @@ object SupabaseRepository {
         }
     }
 
-    suspend fun savePaymentVerification(pv: PaymentVerification): Boolean {
+    suspend fun savePaymentVerificationResult(pv: PaymentVerification): Pair<Boolean, String> {
         return try {
+            val dateStr = pv.uploadDate.ifBlank {
+                java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+            }
             val json = JSONObject().apply {
                 put("id", pv.id)
                 put("student_id", pv.studentId)
                 put("student_name", pv.studentName)
-                put("student_mobile", pv.studentMobile)
-                put("room_no", pv.roomNo)
-                put("bed_no", pv.bedNo)
-                put("pg_category", pv.pgCategory)
-                put("month", pv.month)
+                put("room_number", pv.roomNo.ifBlank { "Unassigned" })
+                if (pv.pgCategory.isNotBlank()) put("pg_category", pv.pgCategory)
                 put("amount", pv.amount)
-                put("utr_number", pv.utrNumber)
-                put("screenshot_url", pv.screenshotUrl)
-                put("remarks", pv.remarks)
+                put("month", pv.month)
                 put("payment_method", pv.paymentMethod)
+                if (pv.utrNumber.isNotBlank() && !pv.utrNumber.equals("N/A", ignoreCase = true) && !pv.utrNumber.equals("cash", ignoreCase = true)) {
+                    put("utr_number", pv.utrNumber)
+                } else {
+                    put("utr_number", JSONObject.NULL)
+                }
+                if (pv.screenshotUrl.isNotBlank()) {
+                    put("screenshot_url", pv.screenshotUrl)
+                } else {
+                    put("screenshot_url", JSONObject.NULL)
+                }
+                put("submitted_date", dateStr)
                 put("status", pv.status)
-                put("upload_date", pv.uploadDate)
-                put("rejection_reason", pv.rejectionReason)
-                put("approved_by", pv.approvedBy)
-                put("approval_date", pv.approvalDate)
-                put("receipt_no", pv.receiptNo)
-                put("merchant_order_id", pv.merchantOrderId.ifBlank { pv.utrNumber })
-                put("phonepe_txn_id", pv.phonepeTxnId)
+                if (pv.rejectionReason.isNotBlank()) put("rejection_reason", pv.rejectionReason)
+                if (pv.approvedBy.isNotBlank()) put("verified_by", pv.approvedBy)
+                if (pv.approvalDate.isNotBlank()) put("verified_date", pv.approvalDate)
             }
-            SupabaseManager.insertRecord("payment_verifications", json) != null
+            val res = SupabaseManager.upsertRecord("payment_verifications", "id", pv.id, json)
+            if (!res.first) {
+                Log.e(TAG, "Error saving payment_verification: ${res.second}")
+            }
+            res
         } catch (e: Exception) {
             Log.e(TAG, "Error saving payment_verification", e)
-            false
+            Pair(false, e.message ?: "Unknown error")
+        }
+    }
+
+    suspend fun savePaymentVerification(pv: PaymentVerification): Boolean {
+        return savePaymentVerificationResult(pv).first
+    }
+
+    suspend fun fetchPaymentHistory(): List<PaymentHistoryRecord> {
+        return try {
+            val jsonArray = SupabaseManager.getTable("payment_history")
+            val list = mutableListOf<PaymentHistoryRecord>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    PaymentHistoryRecord(
+                        id = obj.optStringSafe("id", "PH$i"),
+                        studentId = obj.optStringSafe("student_id", obj.optStringSafe("studentId")),
+                        studentName = obj.optStringSafe("student_name", obj.optStringSafe("studentName")),
+                        roomNo = obj.optStringSafe("room_number", obj.optStringSafe("room_no", obj.optStringSafe("room"))),
+                        amount = obj.optDoubleSafe("amount", 0.0),
+                        month = obj.optStringSafe("month"),
+                        paymentMethod = obj.optStringSafe("payment_method", obj.optStringSafe("paymentMethod", "UPI")),
+                        utrNumber = obj.optStringSafe("utr_number", obj.optStringSafe("utrNumber")),
+                        receiptNumber = obj.optStringSafe("receipt_number", obj.optStringSafe("receipt_no", obj.optStringSafe("receiptNo"))),
+                        approvalDate = obj.optStringSafe("payment_date", obj.optStringSafe("approval_date", obj.optStringSafe("approvalDate"))),
+                        approvedBy = obj.optStringSafe("approved_by", obj.optStringSafe("approvedBy")),
+                        status = obj.optStringSafe("status", "Paid")
+                    )
+                )
+            }
+            list
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching payment_history", e)
+            emptyList()
+        }
+    }
+
+    suspend fun savePaymentHistory(ph: PaymentHistoryRecord): Pair<Boolean, String> {
+        return try {
+            val dateStr = ph.approvalDate.ifBlank {
+                java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+            }
+            val json = JSONObject().apply {
+                put("id", ph.id)
+                put("student_id", ph.studentId)
+                put("student_name", ph.studentName)
+                put("room_number", if (ph.roomNo.isNotBlank()) ph.roomNo else JSONObject.NULL)
+                put("amount", ph.amount)
+                put("month", ph.month)
+                put("payment_method", ph.paymentMethod)
+                if (ph.utrNumber.isNotBlank() && !ph.utrNumber.equals("N/A", ignoreCase = true) && !ph.utrNumber.equals("cash", ignoreCase = true)) {
+                    put("utr_number", ph.utrNumber)
+                } else {
+                    put("utr_number", JSONObject.NULL)
+                }
+                if (ph.receiptNumber.isNotBlank()) {
+                    put("receipt_number", ph.receiptNumber)
+                } else {
+                    put("receipt_number", JSONObject.NULL)
+                }
+                put("payment_date", dateStr)
+                put("status", ph.status.ifBlank { "Paid" })
+            }
+            val res = SupabaseManager.upsertRecord("payment_history", "id", ph.id, json)
+            if (!res.first) {
+                Log.e(TAG, "Error saving payment_history: ${res.second}")
+            }
+            res
+        } catch (e: Exception) {
+            Log.e(TAG, "Error saving payment_history", e)
+            Pair(false, e.message ?: "Unknown error")
         }
     }
 
@@ -1407,20 +1703,24 @@ object SupabaseRepository {
         }
     }
 
-    suspend fun saveNotification(notif: StudentNotification): Boolean {
+    suspend fun saveNotification(notif: StudentNotification, studentId: String = ""): Pair<Boolean, String> {
         return try {
             val json = JSONObject().apply {
                 put("id", notif.id)
-                put("category", notif.category)
+                if (studentId.isNotBlank()) put("student_id", studentId) else put("student_id", JSONObject.NULL)
                 put("title", notif.title)
                 put("message", notif.message)
-                put("date_time", notif.dateTime)
+                put("type", notif.category.ifBlank { "General" })
                 put("is_read", notif.isRead)
             }
-            SupabaseManager.insertRecord("notifications", json) != null
+            val res = SupabaseManager.upsertRecord("notifications", "id", notif.id, json)
+            if (!res.first) {
+                Log.e(TAG, "Error saving notification: ${res.second}")
+            }
+            res
         } catch (e: Exception) {
             Log.e(TAG, "Error saving notification", e)
-            false
+            Pair(false, e.message ?: "Unknown error")
         }
     }
     // ==========================================================

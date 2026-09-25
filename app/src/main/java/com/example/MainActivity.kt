@@ -9,6 +9,7 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -423,6 +424,21 @@ data class PaymentVerification(
   val phonepeTxnId: String = ""
 )
 
+data class PaymentHistoryRecord(
+  val id: String = "PH_${System.currentTimeMillis()}",
+  val studentId: String = "",
+  val studentName: String = "",
+  val roomNo: String = "",
+  val amount: Double = 0.0,
+  val month: String = "",
+  val paymentMethod: String = "UPI",
+  val utrNumber: String = "",
+  val receiptNumber: String = "",
+  val approvalDate: String = "",
+  val approvedBy: String = "",
+  val status: String = "Paid"
+)
+
 data class StudentAttendance(
   val studentId: String,
   val studentName: String,
@@ -445,6 +461,7 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     SessionManager.init(applicationContext)
     SupabaseConfig.init(applicationContext)
+    CloudinaryConfig.init(applicationContext)
     enableEdgeToEdge()
     setContent {
       var isDarkTheme by remember { mutableStateOf(false) }
@@ -624,6 +641,7 @@ fun MainGateway(
           kotlinx.coroutines.coroutineScope {
             val defPaymentSettings = async { SupabaseRepository.fetchPaymentSettings() }
             val defVerifications = async { SupabaseRepository.fetchPaymentVerifications() }
+            val defHistory = async { SupabaseRepository.fetchPaymentHistory() }
             val defGallery = async { SupabaseRepository.fetchGallery() }
             val defStudents = async { SupabaseRepository.fetchStudents() }
             val defRooms = async { SupabaseRepository.fetchRooms() }
@@ -645,6 +663,7 @@ fun MainGateway(
 
             val remotePaymentSettings = defPaymentSettings.await()
             val remoteVerifications = defVerifications.await()
+            val remoteHistory = defHistory.await()
             val remoteGallery = defGallery.await()
             val remoteStudents = defStudents.await()
             val remoteRooms = defRooms.await()
@@ -2544,8 +2563,12 @@ fun StudentHomeScreen(
       val currentMonthStr = remember(currentCal) {
         java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.ENGLISH).format(currentCal.time)
       }
-      val dueDayStr = remember(currentCal) {
-        "05 ${java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.ENGLISH).format(currentCal.time)}"
+      val dueDayStr = remember(currentCal, currentStudent.feeDueDate) {
+        val raw = currentStudent.feeDueDate.trim()
+        val digits = raw.filter { it.isDigit() }
+        val dayNum = (digits.toIntOrNull() ?: 5).coerceIn(1, 28)
+        val dayPadded = String.format(java.util.Locale.ENGLISH, "%02d", dayNum)
+        "$dayPadded ${java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.ENGLISH).format(currentCal.time)}"
       }
 
       if (isPending) {
@@ -8887,36 +8910,96 @@ fun AdminPaymentManagementScreen(
       }
       items(filteredStudents) { stu ->
         val latestIncome = incomeList.firstOrNull { it.studentName.equals(stu.name, ignoreCase = true) }
+        val currentMonthPv = paymentVerificationsList.firstOrNull {
+          it.studentId == stu.id || (it.studentName.equals(stu.name, ignoreCase = true) && it.studentMobile == stu.phone)
+        }
+
+        val computedStatus = when {
+          currentMonthPv?.status == "Approved" || currentMonthPv?.status == "Paid" -> "Paid"
+          currentMonthPv?.status == "Pending Verification" || currentMonthPv?.status == "Pending" -> "Pending Verification"
+          currentMonthPv?.status == "Awaiting Cash Payment" -> "Awaiting Cash Payment"
+          currentMonthPv?.status == "Rejected" -> "Rejected"
+          stu.status.equals("Paid", ignoreCase = true) -> "Paid"
+          else -> "Payment Required"
+        }
+
+        val rawDue = stu.feeDueDate.ifBlank { "5th" }.trim()
+        val dueNum = rawDue.filter { it.isDigit() }.toIntOrNull() ?: 5
+        val dueSuffix = when {
+          dueNum % 100 in 11..13 -> "th"
+          dueNum % 10 == 1 -> "st"
+          dueNum % 10 == 2 -> "nd"
+          dueNum % 10 == 3 -> "rd"
+          else -> "th"
+        }
+        val formattedDue = "${dueNum}${dueSuffix} of every month"
 
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
           shape = RoundedCornerShape(16.dp),
-          elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+          modifier = Modifier.fillMaxWidth()
         ) {
-          Row(
+          Column(
             modifier = Modifier
               .fillMaxWidth()
               .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(stu.name, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-              Text("Room ${stu.room} (${stu.bed}) • Mobile: ${stu.phone}", fontSize = 11.sp, color = Color.Gray)
-              if (latestIncome != null) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(stu.name, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Room ${stu.room} (${stu.bed}) • Mobile: ${stu.phone}", fontSize = 11.sp, color = Color.Gray)
+              }
+
+              Surface(
+                color = when (computedStatus) {
+                  "Paid" -> Color(0xFFE7F8EF)
+                  "Pending Verification" -> Color(0xFFFFF8E1)
+                  "Awaiting Cash Payment" -> Color(0xFFFFF3E0)
+                  "Rejected" -> Color(0xFFFFEBEE)
+                  else -> Color(0xFFF5F5F5)
+                },
+                shape = RoundedCornerShape(8.dp)
+              ) {
                 Text(
-                  "Last Pay: ${if (latestIncome.paymentMode.equals("Cash", ignoreCase = true)) "💵 Cash" else "💳 " + latestIncome.paymentMode} (${latestIncome.date})",
+                  computedStatus.uppercase(),
+                  color = when (computedStatus) {
+                    "Paid" -> Color(0xFF14824C)
+                    "Pending Verification" -> Color(0xFFF57F17)
+                    "Awaiting Cash Payment" -> Color(0xFFE65100)
+                    "Rejected" -> Color(0xFFC62828)
+                    else -> Color.DarkGray
+                  },
                   fontSize = 10.sp,
-                  color = Color.LightGray
+                  fontWeight = FontWeight.ExtraBold,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
               }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              if (stu.status == "Paid") {
-                Surface(color = Color(0xFFE7F8EF), shape = RoundedCornerShape(8.dp)) {
-                  Text("PAID", color = Color(0xFF14824C), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                }
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Column {
+                Text("Monthly Fee", fontSize = 10.sp, color = Color.Gray)
+                Text("₹${stu.monthlyFee.ifBlank { "5,000" }}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF14824C))
+              }
+
+              Column {
+                Text("Fee Due Date", fontSize = 10.sp, color = Color.Gray)
+                Text(formattedDue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+              }
+
+              Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (latestIncome != null) {
                   OutlinedButton(
                     onClick = { selectedReceiptForView = latestIncome },
@@ -8926,20 +9009,14 @@ fun AdminPaymentManagementScreen(
                     Text("Receipt", fontSize = 10.sp)
                   }
                 }
-                IconButton(
-                  onClick = { selectedStudentForCashPayment = stu },
-                  modifier = Modifier.size(32.dp)
-                ) {
-                  Icon(Icons.Rounded.Payments, contentDescription = "Add cash payment", tint = Color(0xFF14824C), modifier = Modifier.size(20.dp))
-                }
-              } else {
+
                 Button(
                   onClick = { selectedStudentForCashPayment = stu },
                   colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF14824C)),
                   shape = RoundedCornerShape(8.dp),
                   contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                 ) {
-                  Text("Record Cash", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                  Text("Record Cash 💵", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 }
               }
             }
@@ -10170,6 +10247,12 @@ fun AdminUpiSettingsPanel(
   var testResult by remember { mutableStateOf<String?>(null) }
   var isTesting by remember { mutableStateOf(false) }
 
+  var cldCloudNameInput by remember { mutableStateOf(CloudinaryConfig.cloudName) }
+  var cldUploadPresetInput by remember { mutableStateOf(CloudinaryConfig.uploadPreset) }
+  var cldApiKeyInput by remember { mutableStateOf(CloudinaryConfig.apiKey) }
+  var cldApiSecretInput by remember { mutableStateOf(CloudinaryConfig.apiSecret) }
+  var cldSaveStatus by remember { mutableStateOf<String?>(null) }
+
   Column(
     modifier = Modifier
       .fillMaxWidth()
@@ -10463,6 +10546,86 @@ fun AdminUpiSettingsPanel(
             }
           }
         }
+
+        // Cloudinary Image Storage Config Card
+        Card(
+          shape = RoundedCornerShape(16.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+              Text("Cloudinary Image Storage Config", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+            Text("Images (payment screenshots & gallery) are uploaded directly to Cloudinary. Configure your credentials below:", fontSize = 11.sp, color = Color.Gray)
+
+            OutlinedTextField(
+              value = cldCloudNameInput,
+              onValueChange = { cldCloudNameInput = it },
+              label = { Text("Cloudinary Cloud Name") },
+              placeholder = { Text("e.g. dxy...") },
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+              value = cldUploadPresetInput,
+              onValueChange = { cldUploadPresetInput = it },
+              label = { Text("Unsigned Upload Preset Name") },
+              placeholder = { Text("e.g. ml_default") },
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+              OutlinedTextField(
+                value = cldApiKeyInput,
+                onValueChange = { cldApiKeyInput = it },
+                label = { Text("API Key (Optional)") },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f)
+              )
+              OutlinedTextField(
+                value = cldApiSecretInput,
+                onValueChange = { cldApiSecretInput = it },
+                label = { Text("API Secret (Optional)") },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f)
+              )
+            }
+
+            Button(
+              onClick = {
+                CloudinaryConfig.saveConfig(
+                  context,
+                  cldCloudNameInput,
+                  cldUploadPresetInput,
+                  cldApiKeyInput,
+                  cldApiSecretInput
+                )
+                cldSaveStatus = "✅ Cloudinary credentials saved successfully!"
+              },
+              colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth().height(44.dp)
+            ) {
+              Text("Save Cloudinary Credentials", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+
+            cldSaveStatus?.let { msg ->
+              Text(
+                text = msg,
+                fontSize = 12.sp,
+                color = Color(0xFF10B981),
+                fontWeight = FontWeight.Medium
+              )
+            }
+          }
+        }
       }
     }
   }
@@ -10654,18 +10817,45 @@ fun AdminCashPaymentsTab(
                   status = "Paid"
                 )
 
-                val idx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
-                if (idx != -1) paymentVerificationsList[idx] = updatedPv
-                incomeList.add(0, newIncome)
-
                 val stuIdx = studentsList.indexOfFirst { it.id == pv.studentId || (it.name == pv.studentName && it.phone == pv.studentMobile) }
-                if (stuIdx != -1) {
-                  studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Paid")
-                }
 
-                notificationsList.add(
-                  0,
-                  StudentNotification(
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                  val (pvSuccess, pvErr) = SupabaseRepository.savePaymentVerificationResult(updatedPv)
+                  if (!pvSuccess) {
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                      showToast("❌ Failed to save verification: $pvErr")
+                    }
+                    return@launch
+                  }
+
+                  val phRecord = PaymentHistoryRecord(
+                    id = "PH_${System.currentTimeMillis()}",
+                    studentId = updatedPv.studentId,
+                    studentName = updatedPv.studentName,
+                    roomNo = updatedPv.roomNo,
+                    amount = updatedPv.amount,
+                    month = updatedPv.month,
+                    paymentMethod = "Cash",
+                    utrNumber = "",
+                    receiptNumber = receiptNo,
+                    approvalDate = currentDateStr,
+                    approvedBy = adminName,
+                    status = "Paid"
+                  )
+                  val (phSuccess, phErr) = SupabaseRepository.savePaymentHistory(phRecord)
+                  if (!phSuccess) {
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                      showToast("❌ Failed to save payment history: $phErr")
+                    }
+                    return@launch
+                  }
+
+                  SupabaseRepository.saveIncomeRecord(newIncome)
+                  if (stuIdx != -1) {
+                    SupabaseRepository.saveStudent(studentsList[stuIdx])
+                  }
+
+                  val notif = StudentNotification(
                     id = "NOTIF_${System.currentTimeMillis()}",
                     category = "Fee Notifications",
                     title = "Your cash payment has been verified 💵",
@@ -10673,18 +10863,20 @@ fun AdminCashPaymentsTab(
                     dateTime = "Just Now",
                     isRead = false
                   )
-                )
+                  SupabaseRepository.saveNotification(notif, updatedPv.studentId)
 
-                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                  SupabaseRepository.savePaymentVerification(updatedPv)
-                  SupabaseRepository.saveIncomeRecord(newIncome)
-                  if (stuIdx != -1) {
-                    SupabaseRepository.saveStudent(studentsList[stuIdx])
+                  withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    val idx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
+                    if (idx != -1) paymentVerificationsList[idx] = updatedPv
+                    incomeList.add(0, newIncome)
+                    if (stuIdx != -1) {
+                      studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Paid")
+                    }
+                    notificationsList.add(0, notif)
+                    showToast("✅ Cash payment verified for ${pv.studentName}! Receipt #$receiptNo")
+                    selectedPvForAction = null
                   }
                 }
-
-                showToast("✅ Cash payment verified for ${pv.studentName}! Receipt #$receiptNo")
-                selectedPvForAction = null
               },
               colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF14824C)),
               modifier = Modifier.weight(1f),
@@ -11232,35 +11424,64 @@ fun AdminPaymentVerificationScreen(
                         status = "Paid"
                       )
 
-                      val pvIdx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
-                      if (pvIdx != -1) paymentVerificationsList[pvIdx] = updatedPv
-                      incomeList.add(0, newIncome)
-
                       val stuIdx = studentsList.indexOfFirst { it.id == pv.studentId || (it.name == pv.studentName && it.phone == pv.studentMobile) }
-                      if (stuIdx != -1) {
-                        studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Paid")
-                      }
 
                       scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        SupabaseRepository.savePaymentVerification(updatedPv)
+                        val (pvSuccess, pvErr) = SupabaseRepository.savePaymentVerificationResult(updatedPv)
+                        if (!pvSuccess) {
+                          withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            showToast("❌ Failed to approve payment: $pvErr")
+                          }
+                          return@launch
+                        }
+
+                        val phRecord = PaymentHistoryRecord(
+                          id = "PH_${System.currentTimeMillis()}",
+                          studentId = updatedPv.studentId,
+                          studentName = updatedPv.studentName,
+                          roomNo = updatedPv.roomNo,
+                          amount = updatedPv.amount,
+                          month = updatedPv.month,
+                          paymentMethod = updatedPv.paymentMethod.ifBlank { "UPI" },
+                          utrNumber = updatedPv.utrNumber,
+                          receiptNumber = receiptNo,
+                          approvalDate = currentDateStr,
+                          approvedBy = adminName,
+                          status = "Paid"
+                        )
+                        val (phSuccess, phErr) = SupabaseRepository.savePaymentHistory(phRecord)
+                        if (!phSuccess) {
+                          withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            showToast("❌ Failed to save payment history: $phErr")
+                          }
+                          return@launch
+                        }
+
                         SupabaseRepository.saveIncomeRecord(newIncome)
                         if (stuIdx != -1) {
                           SupabaseRepository.saveStudent(studentsList[stuIdx])
                         }
-                      }
 
-                      notificationsList.add(
-                        0,
-                        StudentNotification(
+                        val notif = StudentNotification(
                           id = "N${System.currentTimeMillis() % 10000}",
                           category = "Fee Notifications",
                           title = "Payment Approved 🎉",
                           message = "Your UPI payment of ₹${pv.amount.toInt()} for ${pv.month} was verified and approved by Admin. Receipt #${receiptNo}.",
                           dateTime = "Just Now"
                         )
-                      )
+                        SupabaseRepository.saveNotification(notif, updatedPv.studentId)
 
-                      showToast("Payment approved for ${pv.studentName}!")
+                        withContext(kotlinx.coroutines.Dispatchers.Main) {
+                          val pvIdx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
+                          if (pvIdx != -1) paymentVerificationsList[pvIdx] = updatedPv
+                          incomeList.add(0, newIncome)
+                          if (stuIdx != -1) {
+                            studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Paid")
+                          }
+                          notificationsList.add(0, notif)
+                          showToast("Payment approved for ${pv.studentName}!")
+                        }
+                      }
                     },
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
@@ -12010,41 +12231,77 @@ fun AdminGalleryScreen(
   onBack: () -> Unit,
   showToast: (String) -> Unit
 ) {
+  val context = LocalContext.current
   val scope = rememberCoroutineScope()
+
   var showAddDialog by remember { mutableStateOf(false) }
+  var photoToEdit by remember { mutableStateOf<GalleryPhoto?>(null) }
+  var photoToDelete by remember { mutableStateOf<GalleryPhoto?>(null) }
+
   var newTitle by remember { mutableStateOf("") }
   var newDesc by remember { mutableStateOf("") }
   var newCategory by remember { mutableStateOf("PG") }
-  var newImageUrl by remember { mutableStateOf("") }
+  var selectedImageUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
+  var editTitle by remember { mutableStateOf("") }
+  var editDesc by remember { mutableStateOf("") }
+  var editCategory by remember { mutableStateOf("PG") }
+  var editImageUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+  var isUploading by remember { mutableStateOf(false) }
+  var uploadProgressMsg by remember { mutableStateOf("") }
+
+  // Image Picker Launchers
+  val addImagePickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.GetContent()
+  ) { uri: android.net.Uri? ->
+    if (uri != null) {
+      selectedImageUri = uri
+    }
+  }
+
+  val editImagePickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.GetContent()
+  ) { uri: android.net.Uri? ->
+    if (uri != null) {
+      editImageUri = uri
+    }
+  }
+
+  // ADD GALLERY IMAGE DIALOG
   if (showAddDialog) {
     AlertDialog(
-      onDismissRequest = { showAddDialog = false },
-      title = { Text("Add Gallery Slider Photo", fontWeight = FontWeight.Bold) },
+      onDismissRequest = {
+        if (!isUploading) showAddDialog = false
+      },
+      title = { Text("Upload New Gallery Photo", fontWeight = FontWeight.Bold) },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
           OutlinedTextField(
             value = newTitle,
             onValueChange = { newTitle = it },
-            label = { Text("Photo Title") },
+            label = { Text("Photo Title *") },
+            placeholder = { Text("e.g. Deluxe Room / Dining Hall") },
             modifier = Modifier.fillMaxWidth(),
+            enabled = !isUploading,
             singleLine = true
           )
+
           OutlinedTextField(
             value = newDesc,
             onValueChange = { newDesc = it },
             label = { Text("Description") },
+            placeholder = { Text("e.g. Spacious double sharing with AC") },
             modifier = Modifier.fillMaxWidth(),
+            enabled = !isUploading,
             singleLine = true
           )
-          OutlinedTextField(
-            value = newImageUrl,
-            onValueChange = { newImageUrl = it },
-            label = { Text("Image URL (Supabase/Web Storage)") },
-            placeholder = { Text("https://...") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-          )
+
           Text("Category:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
           Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -12053,43 +12310,327 @@ fun AdminGalleryScreen(
             listOf("PG", "Rooms", "Food", "Dining", "Cleaning", "Management", "Common").forEach { cat ->
               FilterChip(
                 selected = newCategory.equals(cat, ignoreCase = true),
-                onClick = { newCategory = cat },
+                onClick = { if (!isUploading) newCategory = cat },
                 label = { Text(cat, fontSize = 11.sp) }
               )
+            }
+          }
+
+          Text("Select Image File (Supabase Storage):", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+
+          OutlinedButton(
+            onClick = { addImagePickerLauncher.launch("image/*") },
+            enabled = !isUploading,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(if (selectedImageUri != null) "Change Selected Image" else "Choose Image from Device")
+          }
+
+          if (selectedImageUri != null) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.DarkGray),
+              contentAlignment = Alignment.Center
+            ) {
+              SubcomposeAsyncImage(
+                model = selectedImageUri,
+                contentDescription = "Selected image preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+              )
+            }
+          }
+
+          if (isUploading) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp)
+            ) {
+              CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+              Text(uploadProgressMsg.ifBlank { "Uploading to Supabase Storage..." }, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
             }
           }
         }
       },
       confirmButton = {
-        Button(onClick = {
-          if (newTitle.isBlank()) {
-            showToast("Please enter a photo title")
-            return@Button
-          }
-          val photoId = "G${System.currentTimeMillis() % 10000}"
-          val photo = GalleryPhoto(
-            id = photoId,
-            drawableRes = 0,
-            title = newTitle.trim(),
-            desc = newDesc.trim(),
-            category = newCategory,
-            imageUrl = newImageUrl.trim()
-          )
-          galleryList.add(photo)
-          scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            SupabaseRepository.saveGalleryPhoto(photo)
-          }
-          showToast("New image added to Gallery & Home Slider!")
-          showAddDialog = false
-          newTitle = ""
-          newDesc = ""
-          newImageUrl = ""
-        }) {
-          Text("Add Photo")
+        Button(
+          onClick = {
+            if (newTitle.isBlank()) {
+              showToast("Please enter a photo title")
+              return@Button
+            }
+            if (selectedImageUri == null) {
+              showToast("Please select an image file to upload!")
+              return@Button
+            }
+
+            isUploading = true
+            uploadProgressMsg = "Uploading image to bucket 'gallery-images'..."
+
+            scope.launch {
+              val uploadResult = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                SupabaseRepository.uploadImageToSupabaseStorage(
+                  context = context,
+                  uri = selectedImageUri!!,
+                  bucket = "gallery-images",
+                  folder = "gallery"
+                )
+              }
+
+              if (uploadResult.success && uploadResult.publicUrl.isNotBlank()) {
+                val photoId = "G${System.currentTimeMillis()}"
+                val newPhoto = GalleryPhoto(
+                  id = photoId,
+                  drawableRes = 0,
+                  title = newTitle.trim(),
+                  desc = newDesc.trim(),
+                  category = newCategory,
+                  imageUrl = uploadResult.publicUrl
+                )
+
+                val dbSaved = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                  SupabaseRepository.saveGalleryPhoto(newPhoto)
+                }
+
+                if (dbSaved) {
+                  galleryList.add(0, newPhoto)
+                  showToast("Image uploaded to Supabase Storage & added to Gallery!")
+                } else {
+                  galleryList.add(0, newPhoto)
+                  showToast("Uploaded to Storage, saved locally!")
+                }
+
+                showAddDialog = false
+                newTitle = ""
+                newDesc = ""
+                newCategory = "PG"
+                selectedImageUri = null
+              } else {
+                showToast("Upload failed: ${uploadResult.errorMessage}")
+              }
+              isUploading = false
+            }
+          },
+          enabled = !isUploading
+        ) {
+          Text(if (isUploading) "Uploading..." else "Upload Image")
         }
       },
       dismissButton = {
-        TextButton(onClick = { showAddDialog = false }) {
+        TextButton(
+          onClick = { showAddDialog = false },
+          enabled = !isUploading
+        ) {
+          Text("Cancel")
+        }
+      }
+    )
+  }
+
+  // EDIT GALLERY PHOTO DIALOG
+  if (photoToEdit != null) {
+    val photo = photoToEdit!!
+    AlertDialog(
+      onDismissRequest = {
+        if (!isUploading) photoToEdit = null
+      },
+      title = { Text("Edit Gallery Photo", fontWeight = FontWeight.Bold) },
+      text = {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          OutlinedTextField(
+            value = editTitle,
+            onValueChange = { editTitle = it },
+            label = { Text("Photo Title") },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isUploading,
+            singleLine = true
+          )
+
+          OutlinedTextField(
+            value = editDesc,
+            onValueChange = { editDesc = it },
+            label = { Text("Description") },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isUploading,
+            singleLine = true
+          )
+
+          Text("Category:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            listOf("PG", "Rooms", "Food", "Dining", "Cleaning", "Management", "Common").forEach { cat ->
+              FilterChip(
+                selected = editCategory.equals(cat, ignoreCase = true),
+                onClick = { if (!isUploading) editCategory = cat },
+                label = { Text(cat, fontSize = 11.sp) }
+              )
+            }
+          }
+
+          Text("Image:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(130.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(Color.DarkGray),
+            contentAlignment = Alignment.Center
+          ) {
+            val displayModel = editImageUri ?: photo.imageUrl
+            if (displayModel.toString().isNotBlank()) {
+              SubcomposeAsyncImage(
+                model = displayModel,
+                contentDescription = "Edit preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+              )
+            }
+          }
+
+          OutlinedButton(
+            onClick = { editImagePickerLauncher.launch("image/*") },
+            enabled = !isUploading,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(if (editImageUri != null) "Replacement Selected" else "Replace Image File")
+          }
+
+          if (isUploading) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            ) {
+              CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+              Text(uploadProgressMsg.ifBlank { "Updating image..." }, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            if (editTitle.isBlank()) {
+              showToast("Title cannot be blank")
+              return@Button
+            }
+
+            isUploading = true
+            scope.launch {
+              var finalUrl = photo.imageUrl
+              val oldUrl = photo.imageUrl
+
+              if (editImageUri != null) {
+                uploadProgressMsg = "Uploading replacement image to Storage..."
+                val uploadRes = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                  SupabaseRepository.uploadImageToSupabaseStorage(
+                    context = context,
+                    uri = editImageUri!!,
+                    bucket = "gallery-images",
+                    folder = "gallery"
+                  )
+                }
+
+                if (!uploadRes.success || uploadRes.publicUrl.isBlank()) {
+                  showToast("Failed to upload replacement image: ${uploadRes.errorMessage}")
+                  isUploading = false
+                  return@launch
+                }
+
+                finalUrl = uploadRes.publicUrl
+
+                // Delete old storage object after successful new upload
+                if (oldUrl.isNotBlank() && oldUrl != finalUrl) {
+                  withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    SupabaseRepository.deleteImageFromSupabaseStorage("gallery-images", oldUrl)
+                  }
+                }
+              }
+
+              val updatedPhoto = photo.copy(
+                title = editTitle.trim(),
+                desc = editDesc.trim(),
+                category = editCategory,
+                imageUrl = finalUrl
+              )
+
+              val saved = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                SupabaseRepository.saveGalleryPhoto(updatedPhoto)
+              }
+
+              val idx = galleryList.indexOfFirst { it.id == photo.id }
+              if (idx != -1) galleryList[idx] = updatedPhoto
+
+              showToast(if (saved) "Gallery photo updated!" else "Updated locally!")
+              isUploading = false
+              photoToEdit = null
+            }
+          },
+          enabled = !isUploading
+        ) {
+          Text(if (isUploading) "Saving..." else "Save Changes")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { photoToEdit = null },
+          enabled = !isUploading
+        ) {
+          Text("Cancel")
+        }
+      }
+    )
+  }
+
+  // DELETE CONFIRMATION DIALOG
+  if (photoToDelete != null) {
+    val photo = photoToDelete!!
+    AlertDialog(
+      onDismissRequest = { photoToDelete = null },
+      title = { Text("Delete Gallery Image?", fontWeight = FontWeight.Bold) },
+      text = {
+        Text("Are you sure you want to delete '${photo.title}'? This will delete the image file from Supabase Storage bucket 'gallery-images' and remove the record permanently.")
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val targetPhoto = photo
+            photoToDelete = null
+            galleryList.remove(targetPhoto)
+            scope.launch {
+              val deleted = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                SupabaseRepository.deleteGalleryPhotoWithStorage(targetPhoto)
+              }
+              showToast(if (deleted) "Deleted from Storage and Gallery!" else "Removed from Gallery!")
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
+        ) {
+          Text("Delete Permanently", color = Color.White)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { photoToDelete = null }) {
           Text("Cancel")
         }
       }
@@ -12115,13 +12656,19 @@ fun AdminGalleryScreen(
         Text("Gallery Slider Manager", fontSize = 18.sp, fontWeight = FontWeight.Bold)
       }
       Button(
-        onClick = { showAddDialog = true },
+        onClick = {
+          newTitle = ""
+          newDesc = ""
+          newCategory = "PG"
+          selectedImageUri = null
+          showAddDialog = true
+        },
         shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
       ) {
         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(4.dp))
-        Text("Add Image", fontSize = 12.sp)
+        Text("Upload Image", fontSize = 12.sp)
       }
     }
 
@@ -12130,96 +12677,120 @@ fun AdminGalleryScreen(
       shape = RoundedCornerShape(18.dp),
       modifier = Modifier.fillMaxWidth()
     ) {
-      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("GALLERY & HOME SLIDER MANAGEMENT", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
-        Text("Add or delete slider photos. These photos update automatically on the Student Home Screen and Gallery tab.", fontSize = 11.sp, color = Color.Gray)
+        Text("Upload images directly to Supabase Storage bucket 'gallery-images'. Images update live on the Student Home Screen & Gallery tab.", fontSize = 11.sp, color = Color.Gray)
       }
     }
 
-    Text("Active Slider Images (${galleryList.size})", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+    Text("Active Gallery Images (${galleryList.size})", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
 
-    galleryList.forEach { photo ->
-      Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth()
+    if (galleryList.isEmpty()) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(32.dp),
+        contentAlignment = Alignment.Center
       ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-          val context = LocalContext.current
-          val imageBitmap = remember(photo.drawableRes) {
-            if (photo.drawableRes <= 0) null
-            else runCatching {
-              BitmapFactory.decodeResource(context.resources, photo.drawableRes)?.asImageBitmap()
-            }.getOrNull()
-          }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Rounded.Image, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(40.dp))
+          Text("No gallery images uploaded yet.", color = Color.Gray, fontSize = 13.sp)
+        }
+      }
+    } else {
+      galleryList.forEach { photo ->
+        Card(
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            val imageBitmap = remember(photo.drawableRes) {
+              if (photo.drawableRes <= 0) null
+              else runCatching {
+                BitmapFactory.decodeResource(context.resources, photo.drawableRes)?.asImageBitmap()
+              }.getOrNull()
+            }
 
-          if (photo.imageUrl.isNotBlank()) {
-            SubcomposeAsyncImage(
-              model = photo.imageUrl,
-              contentDescription = photo.title,
-              contentScale = ContentScale.Crop,
-              modifier = Modifier
-                .size(60.dp)
-                .clip(RoundedCornerShape(8.dp)),
-              loading = {
-                Box(
-                  modifier = Modifier
-                    .size(60.dp)
-                    .shimmerEffect(RoundedCornerShape(8.dp))
+            if (photo.imageUrl.isNotBlank()) {
+              SubcomposeAsyncImage(
+                model = photo.imageUrl,
+                contentDescription = photo.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                  .size(64.dp)
+                  .clip(RoundedCornerShape(10.dp)),
+                loading = {
+                  Box(
+                    modifier = Modifier
+                      .size(64.dp)
+                      .shimmerEffect(RoundedCornerShape(10.dp))
+                  )
+                }
+              )
+            } else if (imageBitmap != null) {
+              Image(
+                bitmap = imageBitmap,
+                contentDescription = photo.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                  .size(64.dp)
+                  .clip(RoundedCornerShape(10.dp))
+              )
+            } else {
+              Box(
+                modifier = Modifier
+                  .size(64.dp)
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(Color(0xFF1565C0)),
+                contentAlignment = Alignment.Center
+              ) {
+                Icon(Icons.Rounded.Image, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+              }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+              Text(photo.title, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+              if (photo.desc.isNotBlank()) {
+                Text(photo.desc, fontSize = 11.sp, color = Color.Gray)
+              }
+              Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier.padding(top = 4.dp)
+              ) {
+                Text(
+                  photo.category.uppercase(),
+                  fontSize = 8.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                 )
               }
-            )
-          } else if (imageBitmap != null) {
-            Image(
-              bitmap = imageBitmap,
-              contentDescription = photo.title,
-              contentScale = ContentScale.Crop,
-              modifier = Modifier
-                .size(60.dp)
-                .clip(RoundedCornerShape(8.dp))
-            )
-          } else {
-            Box(
-              modifier = Modifier
-                .size(60.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF1565C0)),
-              contentAlignment = Alignment.Center
-            ) {
-              Icon(Icons.Rounded.Image, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
             }
-          }
 
-          Spacer(modifier = Modifier.width(12.dp))
-          Column(modifier = Modifier.weight(1f)) {
-            Text(photo.title, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Text(photo.desc, fontSize = 11.sp, color = Color.Gray)
-            Surface(
-              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-              shape = RoundedCornerShape(4.dp),
-              modifier = Modifier.padding(top = 2.dp)
-            ) {
-              Text(
-                photo.category.uppercase(),
-                fontSize = 8.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-              )
-            }
-          }
-          IconButton(onClick = {
-            if (galleryList.size <= 1) {
-              showToast("Cannot delete the last slider image!")
-            } else {
-              galleryList.remove(photo)
-              scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                SupabaseRepository.deleteGalleryPhoto(photo.id)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              IconButton(onClick = {
+                editTitle = photo.title
+                editDesc = photo.desc
+                editCategory = photo.category
+                editImageUri = null
+                photoToEdit = photo
+              }) {
+                Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
               }
-              showToast("Image removed from slider carousel")
+
+              IconButton(onClick = {
+                photoToDelete = photo
+              }) {
+                Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = Color.Red, modifier = Modifier.size(18.dp))
+              }
             }
-          }) {
-            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = Color.Red, modifier = Modifier.size(18.dp))
           }
         }
       }
