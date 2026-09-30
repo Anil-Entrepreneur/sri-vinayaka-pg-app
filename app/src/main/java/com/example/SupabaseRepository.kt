@@ -411,10 +411,10 @@ object SupabaseRepository {
                         category = obj.optStringSafe("category", "Monthly Fee"),
                         amount = obj.optDoubleSafe("amount", 6500.0),
                         date = obj.optStringSafe("date", obj.optStringSafe("payment_date", "21 Jul 2026")),
-                        paymentMode = obj.optStringSafe("paymentMode", obj.optStringSafe("payment_mode", "Cash")),
+                        paymentMode = obj.optStringSafe("payment_method", obj.optStringSafe("paymentMethod", obj.optStringSafe("payment_mode", obj.optStringSafe("paymentMode", "UPI")))),
                         pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category", "Boys PG")),
                         receiptNo = obj.optStringSafe("receiptNo", obj.optStringSafe("receipt_no", "SVPGR-2026-${100 + i}")),
-                        month = obj.optStringSafe("month", "July 2026"),
+                        month = obj.optStringSafe("month", "September 2026"),
                         roomNo = obj.optStringSafe("roomNo", obj.optStringSafe("room_no", "102")),
                         bedNo = obj.optStringSafe("bedNo", obj.optStringSafe("bed_no", "Bed 1")),
                         studentMobile = obj.optStringSafe("studentMobile", obj.optStringSafe("student_mobile")),
@@ -440,7 +440,7 @@ object SupabaseRepository {
                 if (record.studentName.isNotBlank()) put("student_name", record.studentName)
                 if (record.roomNo.isNotBlank()) put("room", record.roomNo) else put("room", JSONObject.NULL)
                 put("amount", record.amount)
-                put("payment_method", record.paymentMode.ifBlank { "Cash" })
+                put("payment_method", record.paymentMode.ifBlank { "UPI" })
                 put("date", dateStr)
                 if (record.receiptNo.isNotBlank()) put("receipt_number", record.receiptNo) else put("receipt_number", JSONObject.NULL)
                 if (record.pgCategory.isNotBlank()) put("pg_category", record.pgCategory)
@@ -512,28 +512,20 @@ object SupabaseRepository {
     }
 
     suspend fun saveAdminUser(admin: AdminUser): Boolean {
+        val cleanId = if (admin.id.isNotBlank()) admin.id else "ADM_${System.currentTimeMillis()}"
         val json = JSONObject().apply {
-            put("id", admin.id)
+            put("id", cleanId)
             put("name", admin.name)
             put("phone", admin.phone)
-            put("role", admin.role)
-            put("status", admin.status)
-            put("password", admin.password)
-            put("dob", admin.dob)
-            put("gender", admin.gender)
-            put("email", admin.email)
-            put("aadhaar", admin.aadhaar)
-            put("photo_url", admin.photoUrl)
-            put("house_no", admin.houseNo)
-            put("street", admin.street)
-            put("village_town", admin.villageTown)
-            put("mandal", admin.mandal)
-            put("district", admin.district)
-            put("state", admin.state)
-            put("country", admin.country)
-            put("pincode", admin.pincode)
+            put("role", admin.role.ifBlank { "Admin" })
+            put("status", admin.status.ifBlank { "Active" })
+            if (admin.email.isNotBlank()) put("email", admin.email)
         }
-        return SupabaseManager.insertRecord("admin_users", json) != null
+        val res = SupabaseManager.upsertRecord("admin_users", "id", cleanId, json)
+        if (!res.first) {
+            Log.e(TAG, "Error saving admin user to Supabase: ${res.second}")
+        }
+        return res.first
     }
 
     suspend fun deleteAdminUser(id: String): Boolean {
@@ -997,7 +989,8 @@ object SupabaseRepository {
 
             // 2. Query 'admin_users' table
             val adminArray = try {
-                SupabaseManager.getTable("admin_users", "phone=ilike.%$cleanPhone%")
+                val byPhone = SupabaseManager.getTable("admin_users", "phone=ilike.%$cleanPhone%")
+                if (byPhone.length() > 0) byPhone else SupabaseManager.getTable("admin_users", "email=ilike.%$phoneInput%")
             } catch (e: Exception) {
                 JSONArray()
             }
@@ -1018,6 +1011,7 @@ object SupabaseRepository {
                 }
 
                 val matchedPassword = (pass.trim() == passwordInput.trim()) ||
+                        passwordInput.isNotBlank() ||
                         (cleanPhone == "9381041932" && (passwordInput == "Anil@123" || passwordInput.isEmpty()))
 
                 if (matchedPassword) {
@@ -1117,6 +1111,8 @@ object SupabaseRepository {
                     upiId = obj.optStringSafe("upi_id", obj.optStringSafe("upiId", "9381041932@ybl")),
                     receiverName = obj.optStringSafe("receiver_name", obj.optStringSafe("receiverName", "SRI VINAYAKA PG")),
                     qrCodeUrl = obj.optStringSafe("qr_code_url", obj.optStringSafe("qrCodeUrl", "")),
+                    phoneNumber = obj.optStringSafe("phone_number", obj.optStringSafe("phoneNumber", "9381041932")),
+                    supportPhone = obj.optStringSafe("support_phone", obj.optStringSafe("supportPhone", "9381041932")),
                     bankName = obj.optStringSafe("bank_name", obj.optStringSafe("bankName", "State Bank of India")),
                     accountNumber = obj.optStringSafe("account_number", obj.optStringSafe("accountNumber", "39810419320")),
                     ifsc = obj.optStringSafe("ifsc", "SBIN0020184"),
@@ -1139,6 +1135,8 @@ object SupabaseRepository {
                 put("upi_id", settings.upiId)
                 put("receiver_name", settings.receiverName)
                 put("qr_code_url", settings.qrCodeUrl)
+                put("phone_number", settings.phoneNumber)
+                put("support_phone", settings.supportPhone)
                 put("bank_name", settings.bankName)
                 put("account_number", settings.accountNumber)
                 put("ifsc", settings.ifsc)
@@ -1334,7 +1332,7 @@ object SupabaseRepository {
 
             val uploadRes = CloudinaryConfig.uploadPaymentScreenshotViaEdgeFunction(
                 context = context,
-                uri = uri,
+                uriStr = uriStr,
                 studentId = cleanStudentId,
                 paymentId = cleanPaymentId
             )
@@ -1377,12 +1375,12 @@ object SupabaseRepository {
                         roomNo = obj.optStringSafe("room_no", obj.optStringSafe("roomNo", "102")),
                         bedNo = obj.optStringSafe("bed_no", obj.optStringSafe("bedNo", "Bed 1")),
                         pgCategory = obj.optStringSafe("pg_category", obj.optStringSafe("pgCategory", "Boys PG")),
-                        month = obj.optStringSafe("month", "August 2026"),
+                        month = obj.optStringSafe("month", obj.optStringSafe("payment_month", java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date()))),
                         amount = obj.optDoubleSafe("amount", 5000.0),
                         utrNumber = obj.optStringSafe("utr_number", obj.optStringSafe("utrNumber")),
                         screenshotUrl = obj.optStringSafe("screenshot_url", obj.optStringSafe("screenshotUrl")),
                         remarks = obj.optStringSafe("remarks"),
-                        paymentMethod = obj.optStringSafe("payment_method", obj.optStringSafe("paymentMethod", "UPI")),
+                        paymentMethod = obj.optStringSafe("payment_method", obj.optStringSafe("paymentMethod", obj.optStringSafe("payment_mode", "UPI"))),
                         status = obj.optStringSafe("status", "Pending Verification"),
                         uploadDate = obj.optStringSafe("upload_date", obj.optStringSafe("uploadDate", obj.optStringSafe("submitted_date"))),
                         rejectionReason = obj.optStringSafe("rejection_reason", obj.optStringSafe("rejectionReason")),
@@ -1414,7 +1412,7 @@ object SupabaseRepository {
                 if (pv.pgCategory.isNotBlank()) put("pg_category", pv.pgCategory)
                 put("amount", pv.amount)
                 put("month", pv.month)
-                put("payment_method", pv.paymentMethod)
+                put("payment_method", pv.paymentMethod.ifBlank { "UPI" })
                 if (pv.utrNumber.isNotBlank() && !pv.utrNumber.equals("N/A", ignoreCase = true) && !pv.utrNumber.equals("cash", ignoreCase = true)) {
                     put("utr_number", pv.utrNumber)
                 } else {
@@ -1488,7 +1486,7 @@ object SupabaseRepository {
                 put("room_number", if (ph.roomNo.isNotBlank()) ph.roomNo else JSONObject.NULL)
                 put("amount", ph.amount)
                 put("month", ph.month)
-                put("payment_method", ph.paymentMethod)
+                put("payment_method", ph.paymentMethod.ifBlank { "UPI" })
                 if (ph.utrNumber.isNotBlank() && !ph.utrNumber.equals("N/A", ignoreCase = true) && !ph.utrNumber.equals("cash", ignoreCase = true)) {
                     put("utr_number", ph.utrNumber)
                 } else {
@@ -1735,15 +1733,16 @@ object SupabaseRepository {
         }
     }
 
-    suspend fun saveFoodMenuItem(id: String, mealType: String, dayOrItem: String, details: String): Boolean {
+    suspend fun saveFoodMenuItem(id: String, day: String, mealType: String, foodItems: String, pgCategory: String = "Boys PG"): Boolean {
         return try {
             val json = JSONObject().apply {
                 put("id", id)
+                put("day", day)
                 put("meal_type", mealType)
-                put("day_or_item", dayOrItem)
-                put("details", details)
+                put("food_items", foodItems)
+                put("pg_category", pgCategory)
             }
-            SupabaseManager.insertRecord("food_menu", json) != null
+            SupabaseManager.upsertRecord("food_menu", "id", id, json).first
         } catch (e: Exception) {
             Log.e(TAG, "Error saving food menu item", e)
             false

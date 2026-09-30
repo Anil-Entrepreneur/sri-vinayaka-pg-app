@@ -38,6 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
@@ -394,6 +398,8 @@ data class PaymentSettings(
   val upiId: String = "9381041932@ybl",
   val receiverName: String = "SRI VINAYAKA PG",
   val qrCodeUrl: String = "",
+  val phoneNumber: String = "9381041932",
+  val supportPhone: String = "9381041932",
   val bankName: String = "State Bank of India",
   val accountNumber: String = "39810419320",
   val ifsc: String = "SBIN0020184",
@@ -408,14 +414,14 @@ data class PaymentVerification(
   val roomNo: String = "",
   val bedNo: String = "Bed 1",
   val pgCategory: String = "Boys PG",
-  val month: String = "August 2026",
+  val month: String = "",
   val amount: Double = 5000.0,
   val utrNumber: String = "",
   val screenshotUrl: String = "",
   val remarks: String = "",
   val paymentMethod: String = "UPI",
   val status: String = "Pending Verification",
-  val uploadDate: String = "29 Jul 2026",
+  val uploadDate: String = "",
   val rejectionReason: String = "",
   val approvedBy: String = "",
   val approvalDate: String = "",
@@ -536,7 +542,7 @@ fun MainGateway(
   }
 
   val lunchMenu = remember {
-    mutableStateListOf("Rice", "Rasam", "Curd", "Pickle", "Fry", "Pappu")
+    mutableStateListOf("Rice", "Rasam", "Curd", "Pickle", "Fry", "Pappu", "Jeera Rice with Chicken Curry (Sunday Special)")
   }
 
   val announcementsList = remember {
@@ -580,6 +586,10 @@ fun MainGateway(
 
   val incomeList = remember {
     mutableStateListOf<IncomeRecord>()
+  }
+
+  val paymentHistoryList = remember {
+    mutableStateListOf<PaymentHistoryRecord>()
   }
 
   val attendanceList = remember {
@@ -737,6 +747,11 @@ fun MainGateway(
                 incomeList.addAll(remoteIncome)
               }
 
+              paymentHistoryList.clear()
+              if (remoteHistory.isNotEmpty()) {
+                paymentHistoryList.addAll(remoteHistory)
+              }
+
               adminUsersList.clear()
               adminUsersList.addAll(remoteAdmins)
 
@@ -865,6 +880,7 @@ fun MainGateway(
           incomeList = incomeList,
           paymentSettings = paymentSettings,
           paymentVerificationsList = paymentVerificationsList,
+          paymentHistoryList = paymentHistoryList,
           supportInfo = supportInfo,
           studentsList = studentsList,
           roomsList = roomsList
@@ -896,6 +912,7 @@ fun MainGateway(
           incomeList = incomeList,
           paymentSettings = paymentSettings,
           paymentVerificationsList = paymentVerificationsList,
+          paymentHistoryList = paymentHistoryList,
           attendanceList = attendanceList,
           foodConsumptionList = foodConsumptionList,
           adminUsers = adminUsersList,
@@ -1420,6 +1437,7 @@ fun StudentAppLayout(
   incomeList: List<IncomeRecord> = emptyList(),
   paymentSettings: PaymentSettings = PaymentSettings(),
   paymentVerificationsList: List<PaymentVerification> = emptyList(),
+  paymentHistoryList: List<PaymentHistoryRecord> = emptyList(),
   supportInfo: SupportInfo = SupportInfo(),
   studentsList: List<Student> = emptyList(),
   roomsList: List<Room> = emptyList()
@@ -1447,56 +1465,136 @@ fun StudentAppLayout(
   }
 
   val notificationsList = remember {
-    mutableStateListOf(
-      StudentNotification(
-        id = "N1",
-        category = "Fee Notifications",
-        title = "Hostel Fee Reminder",
-        message = "Your hostel fee for August is due on 10 August. Please pay to avoid late fee charges.",
-        dateTime = "Today • 10:30 AM",
-        isRead = false
-      ),
-      StudentNotification(
-        id = "N2",
-        category = "Announcements",
-        title = "Independence Day Grand Feast",
-        message = "Special flag hoisting ceremony at 8:00 AM followed by a grand lunch feast on August 15th.",
-        dateTime = "Yesterday • 06:15 PM",
-        isRead = false
-      ),
-      StudentNotification(
-        id = "N3",
-        category = "Food Menu Updates",
-        title = "Today's Dinner Menu Updated",
-        message = "Tonight's dinner will feature Paneer Butter Masala, Butter Naan, Rice & Gulab Jamun!",
-        dateTime = "Today • 01:20 PM",
-        isRead = false
-      ),
-      StudentNotification(
-        id = "N4",
-        category = "Complaint Updates",
-        title = "Room 204 AC Maintenance Resolved",
-        message = "Your complaint regarding AC cooling in Room 204 has been inspected and resolved by technician.",
-        dateTime = "20 Jul • 04:45 PM",
-        isRead = true
-      ),
-      StudentNotification(
-        id = "N5",
-        category = "General Notifications",
-        title = "Welcome to Sri Vinayaka PG!",
-        message = "Your registration is complete. Check-in guidelines and hostel rules are available in the app.",
-        dateTime = "18 Jul • 09:00 AM",
-        isRead = true
-      ),
-      StudentNotification(
-        id = "N6",
-        category = "Fee Notifications",
-        title = "July Fee Payment Received",
-        message = "Payment of ₹6,500 received via UPI. Receipt #PG-2026-0811 generated successfully.",
-        dateTime = "05 Jul • 11:10 AM",
-        isRead = true
-      )
+    mutableStateListOf<StudentNotification>()
+  }
+
+  LaunchedEffect(currentStudent.id, paymentVerificationsList.size, paymentHistoryList.size, incomeList.size, announcementsList.size, complaintsList.size) {
+    val newNotifs = mutableListOf<StudentNotification>()
+
+    // 1. Fetch real stored notifications from Supabase
+    try {
+      val remoteNotifs = SupabaseRepository.fetchNotifications()
+      newNotifs.addAll(remoteNotifs)
+    } catch (e: Exception) {
+      e.printStackTrace()
+    }
+
+    // 2. Dynamic Real Fee Reminders based on Student's actual due date
+    val currentCal = getIndianOrLocalCalendar()
+    val currentMonth = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(currentCal.time)
+    val cleanPhone = currentStudent.phone.replace(" ", "").replace("+91", "").trim()
+
+    val dueDayNum = try {
+      val digits = currentStudent.feeDueDate.trim().filter { it.isDigit() }
+      (digits.toIntOrNull() ?: 5).coerceIn(1, 28)
+    } catch (e: Exception) { 5 }
+
+    val dueDayStr = String.format(java.util.Locale.ENGLISH, "%02d %s", dueDayNum, java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.ENGLISH).format(currentCal.time))
+
+    val studentVerifications = paymentVerificationsList.filter {
+      it.studentId == currentStudent.id ||
+      (cleanPhone.isNotBlank() && it.studentMobile.replace(" ", "").replace("+91", "").contains(cleanPhone)) ||
+      it.studentName.equals(currentStudent.name, ignoreCase = true)
+    }
+    val currentMonthVerification = studentVerifications.firstOrNull { it.month.equals(currentMonth, ignoreCase = true) }
+
+    val hasPaidHistory = paymentHistoryList.any { ph ->
+      (ph.studentId == currentStudent.id || ph.studentName.contains(currentStudent.name, ignoreCase = true)) &&
+      ph.month.equals(currentMonth, ignoreCase = true) &&
+      ph.status.equals("Paid", ignoreCase = true)
+    }
+    val hasPaidIncome = incomeList.any { inc ->
+      (inc.studentName.contains(currentStudent.name, ignoreCase = true) || (cleanPhone.isNotBlank() && inc.studentMobile.contains(cleanPhone))) &&
+      inc.month.equals(currentMonth, ignoreCase = true) &&
+      inc.status.equals("Paid", ignoreCase = true)
+    }
+
+    val isPaid = hasPaidHistory || hasPaidIncome || currentMonthVerification?.status.equals("Approved", ignoreCase = true) || currentMonthVerification?.status.equals("Paid", ignoreCase = true)
+    val isPendingVerification = !isPaid && (
+      currentMonthVerification?.status.equals("Pending Verification", ignoreCase = true) ||
+      currentMonthVerification?.status.equals("Pending", ignoreCase = true) ||
+      currentMonthVerification?.status.equals("Awaiting Cash Payment", ignoreCase = true)
     )
+
+    val todayDayNum = currentCal.get(java.util.Calendar.DAY_OF_MONTH)
+
+    if (isPaid) {
+      newNotifs.add(
+        StudentNotification(
+          id = "FEE_PAID_${currentStudent.id}_$currentMonth",
+          category = "Fee Notifications",
+          title = "Hostel Fee Paid",
+          message = "Your hostel fee payment for $currentMonth has been approved and marked as Paid.",
+          dateTime = "Today",
+          isRead = false
+        )
+      )
+    } else if (isPendingVerification) {
+      newNotifs.add(
+        StudentNotification(
+          id = "FEE_PENDING_${currentStudent.id}_$currentMonth",
+          category = "Fee Notifications",
+          title = "Payment Under Verification",
+          message = "Your payment submission for $currentMonth is received and currently pending admin verification.",
+          dateTime = "Today",
+          isRead = false
+        )
+      )
+    } else {
+      if (todayDayNum > dueDayNum) {
+        newNotifs.add(
+          StudentNotification(
+            id = "FEE_OVERDUE_${currentStudent.id}_$currentMonth",
+            category = "Fee Notifications",
+            title = "Hostel Fee Payment Overdue",
+            message = "Your hostel fee for $currentMonth was due on $dueDayStr and is currently OVERDUE. Please complete payment immediately.",
+            dateTime = "Today",
+            isRead = false
+          )
+        )
+      } else if (todayDayNum >= (dueDayNum - 5)) {
+        newNotifs.add(
+          StudentNotification(
+            id = "FEE_DUE_${currentStudent.id}_$currentMonth",
+            category = "Fee Notifications",
+            title = "Hostel Fee Due Reminder",
+            message = "Your hostel fee for $currentMonth is due on $dueDayStr. Please submit your payment before the due date.",
+            dateTime = "Today",
+            isRead = false
+          )
+        )
+      }
+    }
+
+    announcementsList.forEach { ann ->
+      newNotifs.add(
+        StudentNotification(
+          id = "ANN_${ann.id}",
+          category = "Announcements",
+          title = ann.title,
+          message = ann.message,
+          dateTime = ann.date,
+          isRead = false
+        )
+      )
+    }
+
+    complaintsList.filter { it.studentName.contains(currentStudent.name, ignoreCase = true) || it.studentId == currentStudent.id }.forEach { comp ->
+      newNotifs.add(
+        StudentNotification(
+          id = "COMP_${comp.id}",
+          category = "Complaint Updates",
+          title = "Complaint Status: ${comp.title}",
+          message = "Status: ${comp.status}${if (comp.adminReply.isNotBlank()) " • Note: ${comp.adminReply}" else ""}",
+          dateTime = comp.date,
+          isRead = false
+        )
+      )
+    }
+
+    val uniqueNotifs = newNotifs.distinctBy { "${it.title}_${it.message}" }
+    notificationsList.clear()
+    notificationsList.addAll(uniqueNotifs)
   }
 
   val scope = rememberCoroutineScope()
@@ -1652,8 +1750,9 @@ fun StudentAppLayout(
               onClick = { isMenuExpanded = true },
               modifier = Modifier
                 .size(42.dp)
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
-                .shadow(2.dp, shape = RoundedCornerShape(14.dp)),
+                .shadow(1.dp, shape = RoundedCornerShape(14.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp)),
               colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.primary)
             ) {
               Box(contentAlignment = Alignment.TopEnd) {
@@ -1760,8 +1859,9 @@ fun StudentAppLayout(
               onClick = { isNotificationsCenterOpen = true },
               modifier = Modifier
                 .size(42.dp)
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
-                .shadow(2.dp, shape = RoundedCornerShape(14.dp)),
+                .shadow(1.dp, shape = RoundedCornerShape(14.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp)),
               colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.primary)
             ) {
               Box(contentAlignment = Alignment.TopEnd) {
@@ -1844,7 +1944,10 @@ fun StudentAppLayout(
             totalRoomsCount = roomsList.size,
             breakfastMenu = breakfastMenu,
             dinnerMenu = dinnerMenu,
-            lunchMenu = lunchMenu
+            lunchMenu = lunchMenu,
+            incomeList = incomeList,
+            paymentVerificationsList = paymentVerificationsList,
+            paymentHistoryList = paymentHistoryList
           )
           "food" -> StudentFoodMenuScreen(
             breakfastMenu = breakfastMenu,
@@ -1858,6 +1961,7 @@ fun StudentAppLayout(
             incomeList = incomeList,
             paymentSettings = paymentSettings,
             paymentVerificationsList = paymentVerificationsList,
+            paymentHistoryList = paymentHistoryList,
             notificationsList = notificationsList,
             showToast = showToast,
             breakfastMenu = breakfastMenu,
@@ -2538,7 +2642,10 @@ fun StudentHomeScreen(
   isLoading: Boolean = false,
   breakfastMenu: Map<String, String> = emptyMap(),
   dinnerMenu: Map<String, String> = emptyMap(),
-  lunchMenu: List<String> = emptyList()
+  lunchMenu: List<String> = emptyList(),
+  incomeList: List<IncomeRecord> = emptyList(),
+  paymentVerificationsList: List<PaymentVerification> = emptyList(),
+  paymentHistoryList: List<PaymentHistoryRecord> = emptyList()
 ) {
   val avgRating = if (reviews.isEmpty()) 4.8 else reviews.map { it.rating }.average()
   val ratingString = String.format("%.1f", avgRating)
@@ -2556,162 +2663,395 @@ fun StudentHomeScreen(
       }
     }
 
-    // Pending Dues Alert Card on Homepage
+    // Dynamic Real Payment Status Card on Homepage (PAID, PENDING, DUE, OVERDUE)
     item {
-      val isPending = currentStudent.status.equals("Pending", ignoreCase = true)
       val currentCal = remember { getIndianOrLocalCalendar() }
-      val currentMonthStr = remember(currentCal) {
-        java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.ENGLISH).format(currentCal.time)
+      val currentMonth = remember(currentCal) {
+        java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(currentCal.time)
       }
-      val dueDayStr = remember(currentCal, currentStudent.feeDueDate) {
-        val raw = currentStudent.feeDueDate.trim()
-        val digits = raw.filter { it.isDigit() }
-        val dayNum = (digits.toIntOrNull() ?: 5).coerceIn(1, 28)
-        val dayPadded = String.format(java.util.Locale.ENGLISH, "%02d", dayNum)
+      val cleanPhone = currentStudent.phone.replace(" ", "").replace("+91", "").trim()
+
+      val dueDayNum = remember(currentStudent.feeDueDate) {
+        val digits = currentStudent.feeDueDate.trim().filter { it.isDigit() }
+        (digits.toIntOrNull() ?: 5).coerceIn(1, 28)
+      }
+      val dueDayStr = remember(currentCal, dueDayNum) {
+        val dayPadded = String.format(java.util.Locale.ENGLISH, "%02d", dueDayNum)
         "$dayPadded ${java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.ENGLISH).format(currentCal.time)}"
       }
+      val isDateOverdue = currentCal.get(java.util.Calendar.DAY_OF_MONTH) > dueDayNum
 
-      if (isPending) {
-        Card(
-          colors = CardDefaults.cardColors(containerColor = Color(0xFFD32F2F)),
-          shape = RoundedCornerShape(18.dp),
-          border = BorderStroke(1.5.dp, Color(0xFFFF8A80)),
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onPaymentClick?.invoke() }
-        ) {
-          Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+      val studentVerifications = paymentVerificationsList.filter {
+        it.studentId == currentStudent.id ||
+        (cleanPhone.isNotBlank() && it.studentMobile.replace(" ", "").replace("+91", "").contains(cleanPhone)) ||
+        it.studentName.equals(currentStudent.name, ignoreCase = true)
+      }
+      val currentMonthVerification = studentVerifications.firstOrNull { it.month.equals(currentMonth, ignoreCase = true) }
+
+      val hasPaidHistory = paymentHistoryList.any { ph ->
+        (ph.studentId == currentStudent.id || ph.studentName.contains(currentStudent.name, ignoreCase = true)) &&
+        ph.month.equals(currentMonth, ignoreCase = true) &&
+        ph.status.equals("Paid", ignoreCase = true)
+      }
+
+      val hasPaidIncome = incomeList.any { inc ->
+        (inc.studentName.contains(currentStudent.name, ignoreCase = true) || (cleanPhone.isNotBlank() && inc.studentMobile.contains(cleanPhone))) &&
+        inc.month.equals(currentMonth, ignoreCase = true) &&
+        inc.status.equals("Paid", ignoreCase = true)
+      }
+
+      val isPaid = hasPaidHistory || hasPaidIncome || currentMonthVerification?.status.equals("Approved", ignoreCase = true) || currentMonthVerification?.status.equals("Paid", ignoreCase = true)
+
+      val isPendingVerification = !isPaid && (
+        currentMonthVerification?.status.equals("Pending Verification", ignoreCase = true) ||
+        currentMonthVerification?.status.equals("Pending", ignoreCase = true) ||
+        currentMonthVerification?.status.equals("Awaiting Cash Payment", ignoreCase = true)
+      )
+
+      val isOverdue = !isPaid && !isPendingVerification && (
+        isDateOverdue ||
+        currentMonthVerification?.status.equals("Overdue", ignoreCase = true) ||
+        currentStudent.status.equals("Overdue", ignoreCase = true)
+      )
+
+      val homePaymentStatus = when {
+        isPaid -> "PAID"
+        isPendingVerification -> "PENDING"
+        isOverdue -> "OVERDUE"
+        else -> "DUE"
+      }
+
+      when (homePaymentStatus) {
+        "PAID" -> {
+          Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF2E7D32).copy(alpha = 0.12f)),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.2.dp, Color(0xFF2E7D32).copy(alpha = 0.35f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onPaymentClick?.invoke() }
           ) {
             Row(
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
               Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
               ) {
                 Box(
                   modifier = Modifier
-                    .size(32.dp)
-                    .background(Color.White.copy(alpha = 0.2f), CircleShape),
+                    .size(38.dp)
+                    .background(Color(0xFF2E7D32).copy(alpha = 0.18f), CircleShape),
                   contentAlignment = Alignment.Center
                 ) {
                   Icon(
-                    Icons.Rounded.PriorityHigh,
-                    contentDescription = "Alert",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
+                    Icons.Rounded.CheckCircle,
+                    contentDescription = "Paid",
+                    tint = Color(0xFF2E7D32),
+                    modifier = Modifier.size(24.dp)
                   )
                 }
                 Column {
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Payment Paid", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2E7D32))
+                    Surface(color = Color(0xFF2E7D32), shape = RoundedCornerShape(8.dp)) {
+                      Text("PAID", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                  }
+                  Text("Monthly Rent for $currentMonth is cleared", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                  Text("Next cycle: 1st - 5th of next month", fontSize = 10.sp, color = Color.Gray)
+                }
+              }
+
+              Icon(Icons.Rounded.ChevronRight, contentDescription = "View", tint = Color(0xFF2E7D32))
+            }
+          }
+        }
+        "PENDING" -> {
+          Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.2.dp, Color(0xFFFFB74D)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onPaymentClick?.invoke() }
+          ) {
+            Column(
+              modifier = Modifier.padding(16.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  Box(
+                    modifier = Modifier
+                      .size(34.dp)
+                      .background(Color(0xFFE65100).copy(alpha = 0.15f), CircleShape),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Icon(
+                      Icons.Rounded.HourglassTop,
+                      contentDescription = "Pending",
+                      tint = Color(0xFFE65100),
+                      modifier = Modifier.size(20.dp)
+                    )
+                  }
+                  Column {
+                    Text(
+                      "Payment Pending Verification",
+                      fontSize = 13.sp,
+                      fontWeight = FontWeight.ExtraBold,
+                      color = Color(0xFFE65100)
+                    )
+                    Text(
+                      "Monthly Rent • Room ${currentStudent.room}",
+                      fontSize = 11.sp,
+                      color = Color.DarkGray
+                    )
+                  }
+                }
+
+                Surface(
+                  color = Color(0xFFE65100),
+                  shape = RoundedCornerShape(8.dp)
+                ) {
                   Text(
-                    "RENT PAYMENT DUE!",
-                    fontSize = 12.sp,
+                    "PENDING",
+                    fontSize = 9.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
-                    letterSpacing = 0.5.sp
-                  )
-                  Text(
-                    "Monthly Rent • Room ${currentStudent.room}",
-                    fontSize = 11.sp,
-                    color = Color.White.copy(alpha = 0.85f)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                   )
                 }
               }
 
-              Surface(
-                color = Color.White,
-                shape = RoundedCornerShape(20.dp)
+              Text(
+                "Your payment proof for $currentMonth was submitted and is waiting for admin verification.",
+                fontSize = 12.sp,
+                color = Color(0xFF424242),
+                lineHeight = 16.sp
+              )
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
               ) {
                 Text(
-                  "UNPAID",
-                  fontSize = 10.sp,
-                  fontWeight = FontWeight.ExtraBold,
-                  color = Color(0xFFD32F2F),
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                  "Tap to check status / view proof",
+                  fontSize = 11.sp,
+                  color = Color(0xFFE65100),
+                  fontWeight = FontWeight.Bold
                 )
-              }
-            }
-
-            Text(
-              "Your monthly hostel rent payment for $currentMonthStr is due soon ($dueDayStr). Please pay or upload your payment receipt to avoid late clearance.",
-              fontSize = 12.sp,
-              color = Color.White.copy(alpha = 0.95f),
-              lineHeight = 16.sp
-            )
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(14.dp))
-                Text("Due: $dueDayStr", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.9f))
-              }
-
-              Button(
-                onClick = { onPaymentClick?.invoke() },
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-              ) {
-                Icon(Icons.Rounded.Payment, contentDescription = null, tint = Color(0xFFD32F2F), modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Pay / Submit Receipt", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFD32F2F))
+                Icon(Icons.Rounded.ChevronRight, contentDescription = "Check", tint = Color(0xFFE65100))
               }
             }
           }
         }
-      } else {
-        Card(
-          colors = CardDefaults.cardColors(containerColor = Color(0xFF2E7D32).copy(alpha = 0.1f)),
-          shape = RoundedCornerShape(16.dp),
-          border = BorderStroke(1.dp, Color(0xFF2E7D32).copy(alpha = 0.25f)),
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onPaymentClick?.invoke() }
-        ) {
-          Row(
+        "OVERDUE" -> {
+          Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFBF360C)),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.5.dp, Color(0xFFFFAB91)),
             modifier = Modifier
               .fillMaxWidth()
-              .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+              .clickable { onPaymentClick?.invoke() }
           ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              modifier = Modifier.weight(1f)
+            Column(
+              modifier = Modifier.padding(16.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-              Box(
-                modifier = Modifier
-                  .size(36.dp)
-                  .background(Color(0xFF2E7D32).copy(alpha = 0.15f), CircleShape),
-                contentAlignment = Alignment.Center
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
               ) {
-                Icon(
-                  Icons.Rounded.CheckCircle,
-                  contentDescription = "Paid",
-                  tint = Color(0xFF2E7D32),
-                  modifier = Modifier.size(20.dp)
-                )
-              }
-              Column {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                  Text("Rent Paid ($currentMonthStr)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2E7D32))
-                  Surface(color = Color(0xFF2E7D32), shape = RoundedCornerShape(10.dp)) {
-                    Text("CLEAR", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  Box(
+                    modifier = Modifier
+                      .size(34.dp)
+                      .background(Color.White.copy(alpha = 0.2f), CircleShape),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Icon(
+                      Icons.Rounded.Warning,
+                      contentDescription = "Overdue",
+                      tint = Color.White,
+                      modifier = Modifier.size(20.dp)
+                    )
+                  }
+                  Column {
+                    Text(
+                      "Payment Overdue",
+                      fontSize = 13.sp,
+                      fontWeight = FontWeight.ExtraBold,
+                      color = Color.White
+                    )
+                    Text(
+                      "Monthly Rent • Room ${currentStudent.room}",
+                      fontSize = 11.sp,
+                      color = Color.White.copy(alpha = 0.85f)
+                    )
                   }
                 }
-                Text("Next due cycle: 1st - 5th of next month", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+
+                Surface(
+                  color = Color.White,
+                  shape = RoundedCornerShape(8.dp)
+                ) {
+                  Text(
+                    "OVERDUE",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFFBF360C),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                  )
+                }
+              }
+
+              Text(
+                "Your hostel rent for $currentMonth is overdue (Due was $dueDayStr). Please pay immediately to avoid late fees.",
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.95f),
+                lineHeight = 16.sp
+              )
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  "Due was: $dueDayStr",
+                  fontSize = 11.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  color = Color.White.copy(alpha = 0.9f)
+                )
+
+                Button(
+                  onClick = { onPaymentClick?.invoke() },
+                  colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                  Icon(Icons.Rounded.Payment, contentDescription = null, tint = Color(0xFFBF360C), modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Pay Now", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFBF360C))
+                }
               }
             }
+          }
+        }
+        else -> {
+          // PAYMENT DUE
+          Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFD32F2F)),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.5.dp, Color(0xFFFF8A80)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onPaymentClick?.invoke() }
+          ) {
+            Column(
+              modifier = Modifier.padding(16.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  Box(
+                    modifier = Modifier
+                      .size(34.dp)
+                      .background(Color.White.copy(alpha = 0.2f), CircleShape),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Icon(
+                      Icons.Rounded.PriorityHigh,
+                      contentDescription = "Alert",
+                      tint = Color.White,
+                      modifier = Modifier.size(20.dp)
+                    )
+                  }
+                  Column {
+                    Text(
+                      "Payment Due",
+                      fontSize = 13.sp,
+                      fontWeight = FontWeight.ExtraBold,
+                      color = Color.White
+                    )
+                    Text(
+                      "Monthly Rent • Room ${currentStudent.room}",
+                      fontSize = 11.sp,
+                      color = Color.White.copy(alpha = 0.85f)
+                    )
+                  }
+                }
 
-            Icon(Icons.Rounded.ChevronRight, contentDescription = "View", tint = Color(0xFF2E7D32))
+                Surface(
+                  color = Color.White,
+                  shape = RoundedCornerShape(8.dp)
+                ) {
+                  Text(
+                    "PAYMENT DUE",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFFD32F2F),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                  )
+                }
+              }
+
+              Text(
+                "Your monthly hostel rent payment for $currentMonth is due on $dueDayStr. Please pay or upload receipt to clear your dues.",
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.95f),
+                lineHeight = 16.sp
+              )
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  "Due: $dueDayStr",
+                  fontSize = 11.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  color = Color.White.copy(alpha = 0.9f)
+                )
+
+                Button(
+                  onClick = { onPaymentClick?.invoke() },
+                  colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                  Icon(Icons.Rounded.Payment, contentDescription = null, tint = Color(0xFFD32F2F), modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Pay Now", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFD32F2F))
+                }
+              }
+            }
           }
         }
       }
@@ -3446,6 +3786,7 @@ fun StudentPaymentScreen(
   incomeList: List<IncomeRecord> = emptyList(),
   paymentSettings: PaymentSettings = PaymentSettings(),
   paymentVerificationsList: List<PaymentVerification> = emptyList(),
+  paymentHistoryList: List<PaymentHistoryRecord> = emptyList(),
   notificationsList: MutableList<StudentNotification>? = null,
   showToast: (String) -> Unit,
   breakfastMenu: Map<String, String> = emptyMap(),
@@ -3471,36 +3812,19 @@ fun StudentPaymentScreen(
     )
 
     if (activeTab == "fees") {
-      HostelFeesPanel(
+      PaymentScreen(
         currentStudent = currentStudent,
         incomeList = incomeList,
+        paymentHistoryList = paymentHistoryList,
         paymentSettings = paymentSettings,
         paymentVerificationsList = paymentVerificationsList,
-        showToast = showToast,
-        breakfastMenu = breakfastMenu,
-        dinnerMenu = dinnerMenu,
-        lunchMenu = lunchMenu,
-        onPaymentSuccess = { newRecord ->
-          if (incomeList is MutableList<IncomeRecord>) {
-            if (!incomeList.contains(newRecord)) {
-              incomeList.add(0, newRecord)
-            }
-          }
-          notificationsList?.add(
-            0,
-            StudentNotification(
-              id = "N${System.currentTimeMillis() % 10000}",
-              category = "Fee Notifications",
-              title = "Payment Successful 🎉",
-              message = "Your August 2026 hostel fee payment of ₹${newRecord.amount.toInt()} was received via ${newRecord.paymentMode}. Receipt #${newRecord.receiptNo}.",
-              dateTime = "Just Now"
-            )
-          )
-        }
+        notificationsList = notificationsList,
+        showToast = showToast
       )
     } else {
       PaymentHistoryPanel(
         incomeList = incomeList,
+        paymentHistoryList = paymentHistoryList,
         currentStudent = currentStudent,
         showToast = showToast
       )
@@ -5035,6 +5359,7 @@ fun AdminAppLayout(
   incomeList: MutableList<IncomeRecord>,
   paymentSettings: PaymentSettings = PaymentSettings(),
   paymentVerificationsList: MutableList<PaymentVerification> = remember { mutableStateListOf() },
+  paymentHistoryList: MutableList<PaymentHistoryRecord> = remember { mutableStateListOf() },
   attendanceList: MutableList<StudentAttendance>,
   foodConsumptionList: MutableList<FoodConsumptionLog>,
   adminUsers: MutableList<AdminUser>,
@@ -5328,6 +5653,7 @@ fun AdminAppLayout(
           "payments" -> AdminPaymentManagementScreen(
             students = students,
             incomeList = incomeList,
+            paymentHistoryList = paymentHistoryList,
             paymentSettings = paymentSettings,
             paymentVerificationsList = paymentVerificationsList,
             rooms = rooms,
@@ -7540,7 +7866,10 @@ fun AdminStudentManagementScreen(
         }
       }
 
-      LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
         val filtered = currentCategoryStudents.filter { stu ->
           val (stLabel, _, _) = getStudentPaymentStatusInfo(stu, paymentVerificationsList, incomeList)
           val matchesStatus = when (statusFilter) {
@@ -7845,6 +8174,7 @@ fun AdminRoomManagementScreen(
     } else {
       LazyVerticalGrid(
         columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxWidth().weight(1f),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
@@ -8540,6 +8870,7 @@ fun PaymentReceiptDialog(
 fun AdminPaymentManagementScreen(
   students: MutableList<Student>,
   incomeList: MutableList<IncomeRecord> = remember { mutableStateListOf() },
+  paymentHistoryList: MutableList<PaymentHistoryRecord> = remember { mutableStateListOf() },
   notificationsList: MutableList<StudentNotification> = remember { mutableStateListOf() },
   paymentSettings: PaymentSettings = PaymentSettings(),
   paymentVerificationsList: MutableList<PaymentVerification> = remember { mutableStateListOf() },
@@ -8769,6 +9100,7 @@ fun AdminPaymentManagementScreen(
     if (topSectionTab == "verifications") {
       AdminPaymentVerificationScreen(
         paymentVerificationsList = paymentVerificationsList,
+        paymentHistoryList = paymentHistoryList,
         incomeList = incomeList,
         studentsList = students,
         notificationsList = notificationsList,
@@ -8778,6 +9110,7 @@ fun AdminPaymentManagementScreen(
     } else if (topSectionTab == "cash_payments") {
       AdminCashPaymentsTab(
         paymentVerificationsList = paymentVerificationsList,
+        paymentHistoryList = paymentHistoryList,
         incomeList = incomeList,
         studentsList = students,
         notificationsList = notificationsList,
@@ -8897,7 +9230,10 @@ fun AdminPaymentManagementScreen(
       singleLine = true
     )
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+      modifier = Modifier.fillMaxWidth().weight(1f),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
       if (filteredStudents.isEmpty()) {
         item {
           Box(
@@ -9158,20 +9494,36 @@ fun BreakfastMenu(menu: Map<String, String>) {
 
 @Composable
 fun LunchMenu(menu: List<String>) {
-  Card(
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    shape = RoundedCornerShape(18.dp),
-    modifier = Modifier.fillMaxWidth()
-  ) {
-    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Text("DAILY RECURRING LUNCH MENU", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
-      if (menu.isEmpty()) {
-        Text("No lunch items configured", fontSize = 12.sp, color = Color.Gray)
-      } else {
-        menu.forEach { name ->
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Rounded.Restaurant, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-            Text(name, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+  Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Card(
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
+      shape = RoundedCornerShape(18.dp),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Rounded.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+          Text("SUNDAY SPECIAL LUNCH", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, letterSpacing = 0.5.sp)
+        }
+        Text("Jeera Rice with Chicken Curry", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+      }
+    }
+
+    Card(
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      shape = RoundedCornerShape(18.dp),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("DAILY RECURRING LUNCH MENU", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+        if (menu.isEmpty()) {
+          Text("No lunch items configured", fontSize = 12.sp, color = Color.Gray)
+        } else {
+          menu.forEach { name ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+              Icon(Icons.Rounded.Restaurant, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+              Text(name, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
           }
         }
       }
@@ -9213,6 +9565,7 @@ fun DinnerMenu(menu: Map<String, String>) {
 fun HostelFeesPanel(
   currentStudent: Student? = null,
   incomeList: List<IncomeRecord> = emptyList(),
+  paymentHistoryList: List<PaymentHistoryRecord> = emptyList(),
   paymentSettings: PaymentSettings = PaymentSettings(),
   paymentVerificationsList: List<PaymentVerification> = emptyList(),
   showToast: (String) -> Unit,
@@ -9224,7 +9577,17 @@ fun HostelFeesPanel(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
-  val currentMonth = "August 2026"
+  val currentMonth = remember {
+    java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+  }
+  val dueDayNum = remember(currentStudent?.feeDueDate) {
+    val digits = currentStudent?.feeDueDate.orEmpty().trim().filter { it.isDigit() }
+    (digits.toIntOrNull() ?: 5).coerceIn(1, 28)
+  }
+  val dueDayStr = remember(dueDayNum, currentMonth) {
+    val dayPadded = String.format(java.util.Locale.ENGLISH, "%02d", dueDayNum)
+    "$dayPadded $currentMonth"
+  }
   val cleanPhone = currentStudent?.phone?.replace(" ", "")?.replace("+91", "").orEmpty()
 
   val studentVerifications = paymentVerificationsList.filter {
@@ -9245,6 +9608,13 @@ fun HostelFeesPanel(
     inc.status.equals("Paid", ignoreCase = true)
   }
 
+  val hasPaidHistory = paymentHistoryList.any { ph ->
+    currentStudent != null &&
+    (ph.studentId == currentStudent.id || ph.studentName.contains(currentStudent.name, ignoreCase = true)) &&
+    ph.month.equals(currentMonth, ignoreCase = true) &&
+    ph.status.equals("Paid", ignoreCase = true)
+  }
+
   var selectedReceipt by remember { mutableStateOf<IncomeRecord?>(null) }
   var showUploadProofDialog by remember { mutableStateOf(false) }
   var showQrCodeDialog by remember { mutableStateOf(false) }
@@ -9256,7 +9626,7 @@ fun HostelFeesPanel(
   var selectedPaymentMethodOption by remember { mutableStateOf(if (latestVerification?.paymentMethod == "Cash") "CASH" else "UPI") }
 
   val paymentStatus = when {
-    currentMonthIncome != null || currentMonthVerification?.status == "Approved" || currentMonthVerification?.status == "Paid" -> "Paid"
+    hasPaidHistory || currentMonthIncome != null || currentMonthVerification?.status == "Approved" || currentMonthVerification?.status == "Paid" -> "Paid"
     currentMonthVerification?.status == "Awaiting Cash Payment" -> "Awaiting Cash Payment"
     currentMonthVerification?.status == "Pending Verification" || currentMonthVerification?.status == "Pending" -> "Pending Verification"
     currentMonthVerification?.status == "Rejected" -> "Rejected"
@@ -9278,28 +9648,32 @@ fun HostelFeesPanel(
     )
   }
 
-  if (showFullScreenshotDialog && latestVerification != null) {
+  if (showFullScreenshotDialog) {
     AlertDialog(
       onDismissRequest = { showFullScreenshotDialog = false },
       title = { Text("Payment Proof Screenshot", fontWeight = FontWeight.Bold) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(280.dp)
-              .clip(RoundedCornerShape(12.dp))
-          ) {
-            AsyncImage(
-              model = latestVerification.screenshotUrl,
-              contentDescription = "Full Payment Screenshot",
-              modifier = Modifier.fillMaxSize(),
-              contentScale = ContentScale.Fit
-            )
+          if (latestVerification?.screenshotUrl?.isNotBlank() == true) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(280.dp)
+                .clip(RoundedCornerShape(12.dp))
+            ) {
+              AsyncImage(
+                model = latestVerification.screenshotUrl,
+                contentDescription = "Full Payment Screenshot",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit
+              )
+            }
+            Text("UTR Number: ${latestVerification.utrNumber.ifBlank { "N/A" }}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text("Uploaded: ${latestVerification.uploadDate}", fontSize = 11.sp, color = Color.Gray)
+            Text("Status: ${latestVerification.status}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isPaid) Color(0xFF2E7D32) else Color(0xFFE65100))
+          } else {
+            Text("No payment proof uploaded.", fontSize = 14.sp, color = Color.Gray)
           }
-          Text("UTR Number: ${latestVerification.utrNumber.ifBlank { "N/A" }}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-          Text("Uploaded: ${latestVerification.uploadDate}", fontSize = 11.sp, color = Color.Gray)
-          Text("Status: ${latestVerification.status}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isPaid) Color(0xFF2E7D32) else Color(0xFFE65100))
         }
       },
       confirmButton = {
@@ -9314,7 +9688,7 @@ fun HostelFeesPanel(
     AlertDialog(
       onDismissRequest = { showDeleteConfirmDialog = false },
       title = { Text("Delete Payment Proof?", fontWeight = FontWeight.Bold) },
-      text = { Text("Are you sure you want to delete this payment submission? Your status will revert to Payment Required.", fontSize = 13.sp) },
+      text = { Text("Are you sure you want to delete this payment proof?", fontSize = 13.sp) },
       confirmButton = {
         Button(
           onClick = {
@@ -9345,7 +9719,7 @@ fun HostelFeesPanel(
   if (showQrCodeDialog) {
     val upiId = paymentSettings.upiId.ifBlank { "9381041932@ybl" }
     val receiverName = paymentSettings.receiverName.ifBlank { "SRI VINAYAKA PG" }
-    val note = "Hostel Fee August 2026 - ${currentStudent?.name ?: "Student"}"
+    val note = "Hostel Fee $currentMonth - ${currentStudent?.name ?: "Student"}"
     val upiUriStr = "upi://pay?pa=$upiId&pn=${Uri.encode(receiverName)}&am=$rawFeeVal&tn=${Uri.encode(note)}&cu=INR"
     val qrUrl = paymentSettings.qrCodeUrl.ifBlank { "https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${Uri.encode(upiUriStr)}" }
 
@@ -9452,11 +9826,22 @@ fun HostelFeesPanel(
             return@launch
           }
 
-          val uploadedUrl = withContext(kotlinx.coroutines.Dispatchers.IO) {
-            SupabaseRepository.uploadPaymentScreenshot(context, rawScreenshot)
+          val (uploadedUrl, uploadErr) = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            SupabaseRepository.uploadPaymentScreenshotResult(
+              context = context,
+              uriStr = rawScreenshot,
+              studentId = currentStudent?.id.orEmpty(),
+              paymentMonth = currentMonth.replace(" ", "_")
+            )
           }
 
-          val currentDateStr = "29 Jul 2026"
+          if (rawScreenshot.isNotBlank() && uploadErr != null) {
+            isUploadingProof = false
+            showToast("❌ Screenshot upload failed: $uploadErr")
+            return@launch
+          }
+
+          val currentDateStr = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
           val newPv = PaymentVerification(
             id = latestVerification?.id ?: "PV_${System.currentTimeMillis()}",
             studentId = currentStudent?.id ?: "S100",
@@ -9465,10 +9850,10 @@ fun HostelFeesPanel(
             roomNo = currentStudent?.room ?: "102",
             bedNo = currentStudent?.bed ?: "Bed 1",
             pgCategory = currentStudent?.pgCategory ?: "Boys PG",
-            month = "August 2026",
+            month = currentMonth,
             amount = rawFeeVal,
             utrNumber = utr.trim(),
-            screenshotUrl = uploadedUrl.ifBlank { "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c" },
+            screenshotUrl = uploadedUrl,
             remarks = remarks.trim(),
             paymentMethod = "UPI",
             status = "Pending Verification",
@@ -9483,7 +9868,7 @@ fun HostelFeesPanel(
               id = "NOTIF_${System.currentTimeMillis()}",
               category = "Payment Verification Request",
               title = "New Payment Verification Request 💳",
-              message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) uploaded payment proof of ₹${rawFeeVal.toInt()} for August 2026.",
+              message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) uploaded payment proof of ₹${rawFeeVal.toInt()} for $currentMonth.",
               dateTime = currentDateStr,
               isRead = false
             )
@@ -9539,7 +9924,7 @@ fun HostelFeesPanel(
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           Text("⚠️", fontSize = 16.sp)
-          Text("Your hostel fee for August 2026 is due by 05 August 2026.", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFFE65100))
+          Text("Your hostel fee for $currentMonth is due by $dueDayStr.", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFFE65100))
         }
       }
     }
@@ -9624,7 +10009,7 @@ fun HostelFeesPanel(
           }
           Column(horizontalAlignment = Alignment.End) {
             Text("Due Date", fontSize = 11.sp, color = Color.Gray)
-            Text("05 Aug 2026", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Red)
+            Text(dueDayStr, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Red)
           }
         }
 
@@ -9641,6 +10026,19 @@ fun HostelFeesPanel(
             }
           }
         } else if (isPaid) {
+          val paidPh = paymentHistoryList.firstOrNull { ph ->
+            (ph.studentId == currentStudent?.id || ph.studentName.contains(currentStudent?.name.orEmpty(), ignoreCase = true)) &&
+            ph.month.equals(currentMonth, ignoreCase = true) &&
+            ph.status.equals("Paid", ignoreCase = true)
+          }
+          val finalMethod = latestVerification?.paymentMethod?.ifBlank { null }
+            ?: paidPh?.paymentMethod?.ifBlank { null }
+            ?: currentMonthIncome?.paymentMode?.ifBlank { null }
+            ?: "UPI"
+          val finalReceiptNo = latestVerification?.receiptNo?.ifBlank { null }
+            ?: paidPh?.receiptNumber?.ifBlank { null }
+            ?: currentMonthIncome?.receiptNo?.ifBlank { null }
+            ?: "SVPG-PAID"
           Surface(
             color = Color(0xFFE8F5E9),
             shape = RoundedCornerShape(10.dp),
@@ -9648,8 +10046,8 @@ fun HostelFeesPanel(
           ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
               Text("Status : Paid ✅", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
-              Text("Payment Method : ${latestVerification?.paymentMethod ?: currentMonthIncome?.paymentMode ?: "Cash"}", fontSize = 11.sp, color = Color.DarkGray)
-              Text("Receipt Number : ${latestVerification?.receiptNo ?: currentMonthIncome?.receiptNo ?: "SVPG-2026-000125"}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.DarkGray)
+              Text("Payment Method : $finalMethod", fontSize = 11.sp, color = Color.DarkGray)
+              Text("Receipt Number : $finalReceiptNo", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.DarkGray)
             }
           }
         }
@@ -9668,13 +10066,89 @@ fun HostelFeesPanel(
       }
     }
 
-    // Payment Methods Section
-    Text(
-      text = "Payment Methods",
-      fontSize = 20.sp,
-      fontWeight = FontWeight.Bold,
-      color = MaterialTheme.colorScheme.onSurface
-    )
+    if (isPaid) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.2.dp, Color(0xFF81C784)),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(
+          modifier = Modifier.padding(24.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Box(
+            modifier = Modifier
+              .size(56.dp)
+              .background(Color(0xFF2E7D32).copy(alpha = 0.15f), CircleShape),
+            contentAlignment = Alignment.Center
+          ) {
+            Icon(
+              Icons.Rounded.CheckCircle,
+              contentDescription = "Paid",
+              tint = Color(0xFF2E7D32),
+              modifier = Modifier.size(36.dp)
+            )
+          }
+          Text(
+            "Payment Successfully Completed 🎉",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color(0xFF1B5E20),
+            textAlign = TextAlign.Center
+          )
+          Text(
+            "Your payment is already paid for $currentMonth.",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFF2E7D32),
+            textAlign = TextAlign.Center
+          )
+          val paidPh = paymentHistoryList.firstOrNull { ph ->
+            (ph.studentId == currentStudent?.id || ph.studentName.contains(currentStudent?.name.orEmpty(), ignoreCase = true)) &&
+            ph.month.equals(currentMonth, ignoreCase = true) &&
+            ph.status.equals("Paid", ignoreCase = true)
+          }
+          val finalMethod = latestVerification?.paymentMethod?.ifBlank { null }
+            ?: paidPh?.paymentMethod?.ifBlank { null }
+            ?: currentMonthIncome?.paymentMode?.ifBlank { null }
+            ?: "UPI"
+          val finalReceiptNo = latestVerification?.receiptNo?.ifBlank { null }
+            ?: paidPh?.receiptNumber?.ifBlank { null }
+            ?: currentMonthIncome?.receiptNo?.ifBlank { null }
+            ?: "SVPG-PAID"
+          Text(
+            "Method: $finalMethod  •  Receipt #: $finalReceiptNo",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.DarkGray,
+            textAlign = TextAlign.Center
+          )
+          if (latestVerification?.screenshotUrl?.isNotBlank() == true) {
+            OutlinedButton(
+              onClick = { showFullScreenshotDialog = true },
+              shape = RoundedCornerShape(10.dp)
+            ) {
+              Text("👁️ See Payment Proof", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+          }
+          Text(
+            "The next month's payment card will automatically become available when the new month begins.",
+            fontSize = 11.sp,
+            color = Color.Gray,
+            textAlign = TextAlign.Center
+          )
+        }
+      }
+    } else {
+      // Payment Methods Section
+      Text(
+        text = "Payment Methods",
+        fontSize = 20.sp,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface
+      )
 
     // Option 1: UPI
     Card(
@@ -9745,27 +10219,58 @@ fun HostelFeesPanel(
             // Large & Clearly Visible "Pay by Any UPI App" Button
             Button(
               onClick = {
-                val upiId = paymentSettings.upiId.ifBlank { "9381041932-3@ybl" }.trim()
-                val receiverName = paymentSettings.receiverName.ifBlank { "SRI VINAYAKA PG" }.trim()
-                val formattedAmount = String.format(java.util.Locale.US, "%.2f", rawFeeVal)
-                val note = "Hostel Fee $currentMonth - ${currentStudent?.name ?: "Student"}"
-                val refNo = "SVPG-${currentStudent?.id ?: "S100"}-${System.currentTimeMillis() % 100000}"
-                val upiUriStr = "upi://pay?pa=$upiId&pn=${Uri.encode(receiverName)}&am=$formattedAmount&cu=INR&tn=${Uri.encode(note)}&tr=$refNo"
-
                 hasRedirectedUpi = true
-                try {
-                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr))
-                  context.startActivity(intent)
-                } catch (e: Exception) {
+                val pm = context.packageManager
+                val packages = listOf(
+                  "com.google.android.apps.nbu.paisa.user" to "Google Pay",
+                  "com.phonepe.app" to "PhonePe",
+                  "net.one97.paytm" to "Paytm",
+                  "in.org.npci.upiapp" to "BHIM",
+                  "com.dreamplug.androidapp" to "CRED",
+                  "com.amazon.mShop.android.shopping" to "Amazon Pay",
+                  "com.whatsapp" to "WhatsApp",
+                  "com.sbi.upi" to "BHIM SBI Pay",
+                  "com.icicibank.pockets" to "iMobile / Pockets",
+                  "com.hdfcbank.payzapp" to "PayZapp",
+                  "com.mobikwik_new" to "MobiKwik"
+                )
+                val installedApps = mutableListOf<Pair<String, Intent>>()
+                for ((pkg, defaultLabel) in packages) {
                   try {
-                    val chooser = Intent.createChooser(
-                      Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr)),
-                      "Pay ₹$monthlyFeeAmount via UPI"
-                    )
-                    context.startActivity(chooser)
-                  } catch (e2: Exception) {
-                    showToast("UPI app not found. Please copy UPI ID: $upiId")
+                    val launchIntent = pm.getLaunchIntentForPackage(pkg)
+                    if (launchIntent != null) {
+                      val label = try {
+                        val appInfo = pm.getApplicationInfo(pkg, 0)
+                        pm.getApplicationLabel(appInfo).toString()
+                      } catch (_: Exception) {
+                        defaultLabel
+                      }
+                      installedApps.add(label to launchIntent)
+                    }
+                  } catch (_: Exception) {}
+                }
+
+                if (installedApps.isEmpty()) {
+                  showToast("No UPI app found on this phone.")
+                } else if (installedApps.size == 1) {
+                  try {
+                    context.startActivity(installedApps[0].second)
+                  } catch (_: Exception) {
+                    showToast("No UPI app found on this phone.")
                   }
+                } else {
+                  val appNames = installedApps.map { it.first }.toTypedArray()
+                  android.app.AlertDialog.Builder(context)
+                    .setTitle("Select UPI App")
+                    .setItems(appNames) { _, which ->
+                      try {
+                        context.startActivity(installedApps[which].second)
+                      } catch (_: Exception) {
+                        showToast("No UPI app found on this phone.")
+                      }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
                 }
                 showUploadProofDialog = true
               },
@@ -10008,6 +10513,7 @@ fun HostelFeesPanel(
         }
       }
     }
+  }
 
     // Payment Workflow Timeline placed right below the Upload Payment Screenshot section
     Card(
@@ -10105,6 +10611,7 @@ fun HostelFeesPanel(
     // Payment History Panel
     PaymentHistoryPanel(
       incomeList = incomeList,
+      paymentHistoryList = paymentHistoryList,
       currentStudent = currentStudent,
       showToast = showToast
     )
@@ -10120,20 +10627,19 @@ fun UploadPaymentProofDialog(
   initialUtr: String = "",
   initialScreenshot: String = "",
   initialRemarks: String = "",
+  month: String = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date()),
   onDismiss: () -> Unit,
   onSubmitProof: (utr: String, screenshot: String, remarks: String) -> Unit
 ) {
   var utrNumber by remember { mutableStateOf(initialUtr) }
   var remarks by remember { mutableStateOf(initialRemarks) }
-  var screenshotUrl by remember { mutableStateOf(initialScreenshot.ifBlank { "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c" }) }
-  var isCustomImagePicked by remember { mutableStateOf(initialScreenshot.isNotBlank()) }
+  var screenshotUrl by remember { mutableStateOf(initialScreenshot.trim()) }
 
   val launcher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.GetContent()
   ) { uri ->
     if (uri != null) {
       screenshotUrl = uri.toString()
-      isCustomImagePicked = true
     }
   }
 
@@ -10157,7 +10663,7 @@ fun UploadPaymentProofDialog(
           Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Hostel: ${paymentSettings.hostelName}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Text("UPI ID: ${paymentSettings.upiId}", fontSize = 11.sp, color = Color.Gray)
-            Text("Amount: ₹$monthlyFeeAmount • Month: August 2026", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF2E7D32))
+            Text("Amount: ₹$monthlyFeeAmount • Month: $month", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF2E7D32))
             Text("Student: ${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room})", fontSize = 11.sp, color = Color.Gray)
           }
         }
@@ -10166,24 +10672,43 @@ fun UploadPaymentProofDialog(
         Box(
           modifier = Modifier
             .fillMaxWidth()
-            .height(130.dp)
+            .height(140.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .border(1.dp, MaterialTheme.colorScheme.primary.copy(0.3f), RoundedCornerShape(12.dp))
             .clickable { launcher.launch("image/*") },
           contentAlignment = Alignment.Center
         ) {
-          if (isCustomImagePicked || screenshotUrl.isNotBlank()) {
-            AsyncImage(
-              model = screenshotUrl,
-              contentDescription = "Payment Proof",
-              modifier = Modifier.fillMaxSize(),
-              contentScale = ContentScale.Crop
-            )
+          if (screenshotUrl.isNotBlank()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+              AsyncImage(
+                model = screenshotUrl,
+                contentDescription = "Payment Proof",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+              )
+              Surface(
+                modifier = Modifier
+                  .align(Alignment.BottomEnd)
+                  .padding(8.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Black.copy(0.7f)
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                  Icon(Icons.Rounded.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                  Text("Change Image", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                }
+              }
+            }
           } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Icon(Icons.Rounded.AddAPhoto, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
-              Text("Tap to select Screenshot / Receipt", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+              Icon(Icons.Rounded.AddAPhoto, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+              Text("Tap to select Screenshot / Receipt", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+              Text("Select screenshot from your Gallery", fontSize = 10.sp, color = Color.Gray)
             }
           }
         }
@@ -10214,7 +10739,7 @@ fun UploadPaymentProofDialog(
         onClick = {
           onSubmitProof(utrNumber, screenshotUrl, remarks)
         },
-        enabled = isCustomImagePicked || screenshotUrl.isNotBlank()
+        enabled = screenshotUrl.isNotBlank()
       ) {
         Text("Submit Proof")
       }
@@ -10237,26 +10762,44 @@ fun AdminUpiSettingsPanel(
   var hostelName by remember(paymentSettings) { mutableStateOf(paymentSettings.hostelName) }
   var upiId by remember(paymentSettings) { mutableStateOf(paymentSettings.upiId) }
   var receiverName by remember(paymentSettings) { mutableStateOf(paymentSettings.receiverName) }
+  var phoneNumber by remember(paymentSettings) { mutableStateOf(paymentSettings.phoneNumber) }
+  var supportPhone by remember(paymentSettings) { mutableStateOf(paymentSettings.supportPhone) }
   var qrCodeUrl by remember(paymentSettings) { mutableStateOf(paymentSettings.qrCodeUrl) }
   var bankName by remember(paymentSettings) { mutableStateOf(paymentSettings.bankName) }
   var accountNumber by remember(paymentSettings) { mutableStateOf(paymentSettings.accountNumber) }
   var ifsc by remember(paymentSettings) { mutableStateOf(paymentSettings.ifsc) }
+  var isUploadingQr by remember { mutableStateOf(false) }
 
-  var supabaseUrlInput by remember { mutableStateOf(SupabaseConfig.url) }
-  var supabaseKeyInput by remember { mutableStateOf(SupabaseConfig.apiKey) }
-  var testResult by remember { mutableStateOf<String?>(null) }
-  var isTesting by remember { mutableStateOf(false) }
-
-  var cldCloudNameInput by remember { mutableStateOf(CloudinaryConfig.cloudName) }
-  var cldUploadPresetInput by remember { mutableStateOf(CloudinaryConfig.uploadPreset) }
-  var cldApiKeyInput by remember { mutableStateOf(CloudinaryConfig.apiKey) }
-  var cldApiSecretInput by remember { mutableStateOf(CloudinaryConfig.apiSecret) }
-  var cldSaveStatus by remember { mutableStateOf<String?>(null) }
+  val qrLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.GetContent()
+  ) { uri ->
+    if (uri != null) {
+      scope.launch {
+        isUploadingQr = true
+        val (uploadedUrl, uploadErr) = withContext(kotlinx.coroutines.Dispatchers.IO) {
+          SupabaseRepository.uploadPaymentScreenshotResult(
+            context = context,
+            uriStr = uri.toString(),
+            studentId = "ADMIN_QR",
+            paymentMonth = "QR_CODES"
+          )
+        }
+        isUploadingQr = false
+        if (uploadedUrl.isNotBlank() && uploadErr == null) {
+          qrCodeUrl = uploadedUrl
+          android.widget.Toast.makeText(context, "✅ QR Code uploaded & verified successfully!", android.widget.Toast.LENGTH_SHORT).show()
+        } else {
+          android.widget.Toast.makeText(context, "❌ QR Code upload failed: ${uploadErr ?: "Error"}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+      }
+    }
+  }
 
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(vertical = 4.dp),
+      .verticalScroll(rememberScrollState())
+      .padding(bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp)
   ) {
     // Live Digital Payment Card Preview
@@ -10318,7 +10861,7 @@ fun AdminUpiSettingsPanel(
               color = Color(0xFF38BDF8)
             )
             Text(
-              text = "Payee Name: ${receiverName.ifBlank { "SRI VINAYAKA PG" }}",
+              text = "Payee: ${receiverName.ifBlank { "SRI VINAYAKA PG" }} • Phone: ${phoneNumber.ifBlank { "9381041932" }}",
               fontSize = 12.sp,
               color = Color(0xFFCBD5E1)
             )
@@ -10338,13 +10881,13 @@ fun AdminUpiSettingsPanel(
               Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = Color.White,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(48.dp)
               ) {
                 AsyncImage(
                   model = qrCodeUrl,
                   contentDescription = "QR Preview",
                   modifier = Modifier.fillMaxSize(),
-                  contentScale = ContentScale.Crop
+                  contentScale = ContentScale.Fit
                 )
               }
             }
@@ -10369,12 +10912,14 @@ fun AdminUpiSettingsPanel(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("⚙️ Credentials Configuration", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+          Text("⚙️ UPI Credentials Manager", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
           TextButton(
             onClick = {
               hostelName = "SRI VINAYAKA PG"
               upiId = "9381041932@ybl"
               receiverName = "SRI VINAYAKA PG"
+              phoneNumber = "9381041932"
+              supportPhone = "9381041932"
               bankName = "State Bank of India"
               accountNumber = "39810419320"
               ifsc = "SBIN0020184"
@@ -10407,18 +10952,92 @@ fun AdminUpiSettingsPanel(
         OutlinedTextField(
           value = receiverName,
           onValueChange = { receiverName = it },
-          label = { Text("UPI Receiver / Payee Name") },
-          placeholder = { Text("e.g. SRI VINAYAKA PG") },
+          label = { Text("Payee / Receiver Name") },
           leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+          value = phoneNumber,
+          onValueChange = { phoneNumber = it },
+          label = { Text("Payment Phone Number") },
+          placeholder = { Text("e.g. 9381041932") },
+          leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+          value = supportPhone,
+          onValueChange = { supportPhone = it },
+          label = { Text("Help & Support Contact Number") },
+          placeholder = { Text("e.g. 9381041932") },
+          leadingIcon = { Icon(Icons.Rounded.SupportAgent, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth()
+        )
+
+        // QR Code Selector Box
+        Text("Hostel UPI QR Code Image", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Card(
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(0.3f)),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+          ) {
+            if (qrCodeUrl.isNotBlank()) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.White,
+                modifier = Modifier.size(120.dp)
+              ) {
+                AsyncImage(
+                  model = qrCodeUrl,
+                  contentDescription = "Uploaded QR Code",
+                  modifier = Modifier.fillMaxSize(),
+                  contentScale = ContentScale.Fit
+                )
+              }
+            }
+
+            Button(
+              onClick = { qrLauncher.launch("image/*") },
+              enabled = !isUploadingQr,
+              shape = RoundedCornerShape(10.dp)
+            ) {
+              if (isUploadingQr) {
+                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Uploading to Cloudinary...", fontSize = 12.sp)
+              } else {
+                Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (qrCodeUrl.isNotBlank()) "Change QR Code Image" else "Select QR Code Image from Device", fontSize = 12.sp)
+              }
+            }
+          }
+        }
+
+        OutlinedTextField(
+          value = bankName,
+          onValueChange = { bankName = it },
+          label = { Text("Bank Name") },
           shape = RoundedCornerShape(12.dp),
           modifier = Modifier.fillMaxWidth()
         )
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           OutlinedTextField(
-            value = bankName,
-            onValueChange = { bankName = it },
-            label = { Text("Bank Name") },
+            value = accountNumber,
+            onValueChange = { accountNumber = it },
+            label = { Text("Account Number") },
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.weight(1f)
           )
@@ -10431,38 +11050,31 @@ fun AdminUpiSettingsPanel(
           )
         }
 
-        OutlinedTextField(
-          value = accountNumber,
-          onValueChange = { accountNumber = it },
-          label = { Text("Bank Account Number") },
-          shape = RoundedCornerShape(12.dp),
-          modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-          value = qrCodeUrl,
-          onValueChange = { qrCodeUrl = it },
-          label = { Text("UPI QR Code Image URL (Optional)") },
-          placeholder = { Text("https://...") },
-          shape = RoundedCornerShape(12.dp),
-          modifier = Modifier.fillMaxWidth()
-        )
-
         Button(
           onClick = {
-            onSave(
-              PaymentSettings(
-                id = paymentSettings.id,
-                hostelName = hostelName.ifBlank { "SRI VINAYAKA PG" },
-                upiId = upiId.ifBlank { "9381041932@ybl" },
-                receiverName = receiverName.ifBlank { "SRI VINAYAKA PG" },
-                qrCodeUrl = qrCodeUrl.trim(),
-                bankName = bankName.ifBlank { "State Bank of India" },
-                accountNumber = accountNumber.ifBlank { "39810419320" },
-                ifsc = ifsc.ifBlank { "SBIN0020184" },
-                status = "Active"
-              )
+            if (phoneNumber.isNotBlank() && (phoneNumber.length < 10 || !phoneNumber.all { it.isDigit() || it == '+' || it == ' ' })) {
+              android.widget.Toast.makeText(context, "Please enter a valid payment phone number!", android.widget.Toast.LENGTH_SHORT).show()
+              return@Button
+            }
+            if (supportPhone.isNotBlank() && (supportPhone.length < 10 || !supportPhone.all { it.isDigit() || it == '+' || it == ' ' })) {
+              android.widget.Toast.makeText(context, "Please enter a valid support phone number!", android.widget.Toast.LENGTH_SHORT).show()
+              return@Button
+            }
+            val updated = PaymentSettings(
+              id = paymentSettings.id,
+              hostelName = hostelName.ifBlank { "SRI VINAYAKA PG" },
+              upiId = upiId.ifBlank { "9381041932@ybl" },
+              receiverName = receiverName.ifBlank { "SRI VINAYAKA PG" },
+              qrCodeUrl = qrCodeUrl.trim(),
+              phoneNumber = phoneNumber.ifBlank { "9381041932" },
+              supportPhone = supportPhone.ifBlank { "9381041932" },
+              bankName = bankName.ifBlank { "State Bank of India" },
+              accountNumber = accountNumber.ifBlank { "39810419320" },
+              ifsc = ifsc.ifBlank { "SBIN0020184" },
+              status = "Active"
             )
+            onSave(updated)
+            android.widget.Toast.makeText(context, "✅ UPI Settings & Phone Numbers saved & synced with all students!", android.widget.Toast.LENGTH_SHORT).show()
           },
           colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
           shape = RoundedCornerShape(12.dp),
@@ -10470,161 +11082,7 @@ fun AdminUpiSettingsPanel(
         ) {
           Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(modifier = Modifier.width(8.dp))
-          Text("Save & Sync UPI Settings", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Supabase Cloud Database Settings Card
-        Card(
-          shape = RoundedCornerShape(16.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Icon(Icons.Rounded.Cloud, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-              Text("Supabase Cloud Database Config", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            }
-            Text("To connect your own real Supabase project database, enter your Project URL and Anon API Key below:", fontSize = 11.sp, color = Color.Gray)
-
-            OutlinedTextField(
-              value = supabaseUrlInput,
-              onValueChange = { supabaseUrlInput = it },
-              label = { Text("Supabase Project URL") },
-              placeholder = { Text("https://your-project.supabase.co") },
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-              value = supabaseKeyInput,
-              onValueChange = { supabaseKeyInput = it },
-              label = { Text("Supabase Anon API Key") },
-              placeholder = { Text("sb_publishable_...") },
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth()
-            )
-
-            Button(
-              onClick = {
-                scope.launch(Dispatchers.IO) {
-                  isTesting = true
-                  testResult = "Testing connection..."
-                  try {
-                    SupabaseConfig.saveConfig(context, supabaseUrlInput, supabaseKeyInput)
-                    val res = SupabaseRepository.fetchStudents()
-                    withContext(Dispatchers.Main) {
-                      testResult = "✅ Connected & Saved! Syncing ${res.size} student records."
-                      isTesting = false
-                    }
-                  } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                      testResult = "❌ Connection error: ${e.message}"
-                      isTesting = false
-                    }
-                  }
-                }
-              },
-              colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth().height(44.dp)
-            ) {
-              Text(if (isTesting) "Testing Connection..." else "Save & Test Supabase Credentials", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-
-            testResult?.let { msg ->
-              Text(
-                text = msg,
-                fontSize = 12.sp,
-                color = if (msg.startsWith("✅")) Color(0xFF10B981) else Color(0xFFEF4444),
-                fontWeight = FontWeight.Medium
-              )
-            }
-          }
-        }
-
-        // Cloudinary Image Storage Config Card
-        Card(
-          shape = RoundedCornerShape(16.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-              Text("Cloudinary Image Storage Config", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            }
-            Text("Images (payment screenshots & gallery) are uploaded directly to Cloudinary. Configure your credentials below:", fontSize = 11.sp, color = Color.Gray)
-
-            OutlinedTextField(
-              value = cldCloudNameInput,
-              onValueChange = { cldCloudNameInput = it },
-              label = { Text("Cloudinary Cloud Name") },
-              placeholder = { Text("e.g. dxy...") },
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-              value = cldUploadPresetInput,
-              onValueChange = { cldUploadPresetInput = it },
-              label = { Text("Unsigned Upload Preset Name") },
-              placeholder = { Text("e.g. ml_default") },
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              OutlinedTextField(
-                value = cldApiKeyInput,
-                onValueChange = { cldApiKeyInput = it },
-                label = { Text("API Key (Optional)") },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f)
-              )
-              OutlinedTextField(
-                value = cldApiSecretInput,
-                onValueChange = { cldApiSecretInput = it },
-                label = { Text("API Secret (Optional)") },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f)
-              )
-            }
-
-            Button(
-              onClick = {
-                CloudinaryConfig.saveConfig(
-                  context,
-                  cldCloudNameInput,
-                  cldUploadPresetInput,
-                  cldApiKeyInput,
-                  cldApiSecretInput
-                )
-                cldSaveStatus = "✅ Cloudinary credentials saved successfully!"
-              },
-              colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth().height(44.dp)
-            ) {
-              Text("Save Cloudinary Credentials", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-
-            cldSaveStatus?.let { msg ->
-              Text(
-                text = msg,
-                fontSize = 12.sp,
-                color = Color(0xFF10B981),
-                fontWeight = FontWeight.Medium
-              )
-            }
-          }
+          Text("Save & Sync UPI Settings", fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
       }
     }
@@ -10668,6 +11126,7 @@ fun AdminPaymentSettingsDialog(
 @Composable
 fun AdminCashPaymentsTab(
   paymentVerificationsList: MutableList<PaymentVerification>,
+  paymentHistoryList: MutableList<PaymentHistoryRecord> = remember { mutableStateListOf() },
   incomeList: MutableList<IncomeRecord>,
   studentsList: MutableList<Student>,
   notificationsList: MutableList<StudentNotification>,
@@ -10869,6 +11328,7 @@ fun AdminCashPaymentsTab(
                     val idx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
                     if (idx != -1) paymentVerificationsList[idx] = updatedPv
                     incomeList.add(0, newIncome)
+                    paymentHistoryList.add(0, phRecord)
                     if (stuIdx != -1) {
                       studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Paid")
                     }
@@ -11004,6 +11464,7 @@ fun AdminCashPaymentsTab(
 @Composable
 fun AdminPaymentVerificationScreen(
   paymentVerificationsList: MutableList<PaymentVerification>,
+  paymentHistoryList: MutableList<PaymentHistoryRecord> = remember { mutableStateListOf() },
   incomeList: MutableList<IncomeRecord>,
   studentsList: MutableList<Student>,
   notificationsList: MutableList<StudentNotification>,
@@ -11475,6 +11936,7 @@ fun AdminPaymentVerificationScreen(
                           val pvIdx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
                           if (pvIdx != -1) paymentVerificationsList[pvIdx] = updatedPv
                           incomeList.add(0, newIncome)
+                          paymentHistoryList.add(0, phRecord)
                           if (stuIdx != -1) {
                             studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Paid")
                           }
@@ -11531,21 +11993,60 @@ fun AdminPaymentVerificationScreen(
 @Composable
 fun PaymentHistoryPanel(
   incomeList: List<IncomeRecord> = emptyList(),
+  paymentHistoryList: List<PaymentHistoryRecord> = emptyList(),
   currentStudent: Student? = null,
   showToast: (String) -> Unit
 ) {
   var selectedReceipt by remember { mutableStateOf<IncomeRecord?>(null) }
+  val cleanPhone = currentStudent?.phone?.replace(" ", "")?.replace("+91", "").orEmpty()
 
-  val filteredHistory = if (currentStudent != null) {
-    incomeList.filter { 
-      it.studentName.contains(currentStudent.name, ignoreCase = true) || 
-      it.studentMobile.contains(currentStudent.phone, ignoreCase = true)
+  val filteredHistoryRecords = if (currentStudent != null) {
+    paymentHistoryList.filter { ph ->
+      ph.studentId == currentStudent.id ||
+      ph.studentName.contains(currentStudent.name, ignoreCase = true)
+    }
+  } else {
+    paymentHistoryList
+  }
+
+  val filteredIncome = if (currentStudent != null) {
+    incomeList.filter { inc ->
+      inc.studentName.contains(currentStudent.name, ignoreCase = true) || 
+      (cleanPhone.isNotBlank() && inc.studentMobile.contains(cleanPhone))
     }
   } else {
     incomeList
   }
 
-  val displayList = filteredHistory
+  val combinedItems = mutableListOf<IncomeRecord>()
+  // First add all payment_history records from live Supabase
+  filteredHistoryRecords.forEach { ph ->
+    combinedItems.add(
+      IncomeRecord(
+        id = ph.id,
+        studentName = ph.studentName,
+        category = "Monthly Fee",
+        amount = ph.amount,
+        date = ph.approvalDate,
+        paymentMode = ph.paymentMethod.ifBlank { "UPI" },
+        pgCategory = "Sri Vinayaka PG",
+        receiptNo = ph.receiptNumber,
+        month = ph.month,
+        roomNo = ph.roomNo,
+        receivedBy = ph.approvedBy.ifBlank { "Admin" },
+        remarks = "Verified & Approved",
+        status = ph.status.ifBlank { "Paid" }
+      )
+    )
+  }
+  // Then add income records if receiptNo not already in list
+  filteredIncome.forEach { inc ->
+    if (combinedItems.none { it.receiptNo.isNotBlank() && it.receiptNo.equals(inc.receiptNo, ignoreCase = true) }) {
+      combinedItems.add(inc)
+    }
+  }
+
+  val displayList = combinedItems.sortedByDescending { it.id }
 
   if (selectedReceipt != null) {
     PaymentReceiptDialog(
@@ -13330,7 +13831,7 @@ fun AdminRoomTransferScreen(
 
     LazyColumn(
       verticalArrangement = Arrangement.spacedBy(12.dp),
-      modifier = Modifier.fillMaxSize()
+      modifier = Modifier.fillMaxWidth().weight(1f)
     ) {
       items(filteredStudents) { student ->
         Card(
@@ -14436,7 +14937,10 @@ fun AdminBedAllocationScreen(
 
         val occupantsInRoom = students.filter { it.room == r.number }
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
           items(r.capacity) { index ->
             val bedName = "Bed ${index + 1}"
             val occupant = occupantsInRoom.find { it.bed == bedName } ?: occupantsInRoom.getOrNull(index)
@@ -14528,7 +15032,7 @@ fun AdminBedAllocationScreen(
     } else {
       // AVAILABLE BEDS DIRECTORY VIEW
       LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxWidth().weight(1f),
         verticalArrangement = Arrangement.spacedBy(16.dp)
       ) {
         item {
@@ -14718,7 +15222,10 @@ fun AdminGroceryInventoryScreen(
         }
       }
     } else {
-      LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
         items(groceryList) { item ->
           val isLowStock = item.quantity <= item.minThreshold
           Card(
@@ -14998,7 +15505,10 @@ fun AdminKitchenStockScreen(
         }
       }
     } else {
-      LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
         items(kitchenStockList) { stock ->
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -15604,7 +16114,10 @@ fun AdminExpenseTrackerScreen(
         }
       }
     } else {
-      LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+      ) {
         dayWiseGrouped.forEach { (date, itemsForDay) ->
           val dayTotal = itemsForDay.sumOf { it.amount }
           item(key = date) {
@@ -16331,7 +16844,10 @@ fun AdminIncomeReportScreen(
         }
       }
     } else {
-      LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+      ) {
         dayWiseGroupedIncome.forEach { (date, itemsForDay) ->
           val dayIncomeTotal = itemsForDay.sumOf { it.amount }
           item(key = date) {
@@ -16528,7 +17044,10 @@ fun AdminAttendanceReportScreen(
       }
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+      modifier = Modifier.fillMaxWidth().weight(1f),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
       items(attendanceList) { att ->
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -16674,7 +17193,10 @@ fun AdminFoodConsumptionReportScreen(
 
     Text("Meal Log Entries", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+      modifier = Modifier.fillMaxWidth().weight(1f),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
       items(foodConsumptionList) { log ->
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -16881,7 +17403,10 @@ fun AdminManagementScreen(
       )
 
       // Admin List
-      LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
         val filteredAdmins = adminUsers.filter {
           it.name.contains(searchQuery, ignoreCase = true) ||
           it.phone.contains(searchQuery, ignoreCase = true) ||
@@ -18296,6 +18821,162 @@ fun WifiDetailRow(
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.onSurface
       )
+    }
+  }
+}
+
+// ==========================================================
+// FULL SCREEN ZOOMABLE IMAGE VIEWER
+// ==========================================================
+@Composable
+fun FullScreenZoomableImageViewer(
+  imageUrl: String,
+  title: String = "Image Viewer",
+  onDismiss: () -> Unit
+) {
+  var scale by remember { mutableStateOf(1f) }
+  var offsetX by remember { mutableStateOf(0f) }
+  var offsetY by remember { mutableStateOf(0f) }
+
+  androidx.compose.ui.window.Dialog(
+    onDismissRequest = onDismiss,
+    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+  ) {
+    Surface(
+      modifier = Modifier.fillMaxSize(),
+      color = Color.Black.copy(alpha = 0.95f)
+    ) {
+      Box(modifier = Modifier.fillMaxSize()) {
+        // Image Container with pinch-to-zoom & pan gestures
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectTransformGestures { _, pan, zoom, _ ->
+                scale = (scale * zoom).coerceIn(1f, 5f)
+                if (scale > 1f) {
+                  offsetX += pan.x
+                  offsetY += pan.y
+                } else {
+                  offsetX = 0f
+                  offsetY = 0f
+                }
+              }
+            }
+            .pointerInput(Unit) {
+              detectTapGestures(
+                onDoubleTap = {
+                  if (scale > 1f) {
+                    scale = 1f
+                    offsetX = 0f
+                    offsetY = 0f
+                  } else {
+                    scale = 2.5f
+                  }
+                }
+              )
+            },
+          contentAlignment = Alignment.Center
+        ) {
+          if (imageUrl.isNotBlank()) {
+            AsyncImage(
+              model = imageUrl,
+              contentDescription = title,
+              contentScale = ContentScale.Fit,
+              modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                  scaleX = scale,
+                  scaleY = scale,
+                  translationX = offsetX,
+                  translationY = offsetY
+                )
+            )
+          } else {
+            Text("No image URL available", color = Color.White)
+          }
+        }
+
+        // Top Header with Title & Close
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(16.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Surface(
+            color = Color.Black.copy(alpha = 0.6f),
+            shape = RoundedCornerShape(20.dp)
+          ) {
+            Text(
+              text = title,
+              color = Color.White,
+              fontWeight = FontWeight.Bold,
+              fontSize = 14.sp,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+          }
+
+          IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.background(Color.White.copy(alpha = 0.25f), CircleShape)
+          ) {
+            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+          }
+        }
+
+        // Bottom Zoom Controls Strip
+        Surface(
+          color = Color.Black.copy(alpha = 0.75f),
+          shape = RoundedCornerShape(24.dp),
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 32.dp)
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            IconButton(
+              onClick = {
+                scale = (scale - 0.5f).coerceIn(1f, 5f)
+                if (scale == 1f) { offsetX = 0f; offsetY = 0f }
+              }
+            ) {
+              Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom Out", tint = Color.White)
+            }
+
+            Text(
+              text = "${(scale * 100).toInt()}%",
+              color = Color.White,
+              fontWeight = FontWeight.Bold,
+              fontSize = 13.sp
+            )
+
+            IconButton(
+              onClick = {
+                scale = (scale + 0.5f).coerceIn(1f, 5f)
+              }
+            ) {
+              Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom In", tint = Color.White)
+            }
+
+            IconButton(
+              onClick = {
+                scale = 1f
+                offsetX = 0f
+                offsetY = 0f
+              }
+            ) {
+              Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset", tint = Color.White)
+            }
+          }
+        }
+      }
     }
   }
 }

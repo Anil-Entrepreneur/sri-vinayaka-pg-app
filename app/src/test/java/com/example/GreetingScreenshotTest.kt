@@ -21,7 +21,7 @@ class GreetingScreenshotTest {
 
   @Test
   fun greeting_screenshot() {
-    composeTestRule.setContent { MyApplicationTheme { MainAppScreen(isDarkTheme = false, onThemeToggle = {}) } }
+    composeTestRule.setContent { MyApplicationTheme { MainGateway(isDarkTheme = false, onThemeToggle = {}) } }
 
     composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/greeting.png")
   }

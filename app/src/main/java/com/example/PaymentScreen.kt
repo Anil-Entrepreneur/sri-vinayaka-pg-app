@@ -43,6 +43,7 @@ import kotlinx.coroutines.withContext
 fun PaymentScreen(
   currentStudent: Student? = null,
   incomeList: List<IncomeRecord> = emptyList(),
+  paymentHistoryList: List<PaymentHistoryRecord> = emptyList(),
   paymentSettings: PaymentSettings = PaymentSettings(),
   paymentVerificationsList: List<PaymentVerification> = emptyList(),
   notificationsList: MutableList<StudentNotification>? = null,
@@ -108,6 +109,13 @@ fun PaymentScreen(
     inc.status.equals("Paid", ignoreCase = true)
   }
 
+  val hasPaidHistory = paymentHistoryList.any { ph ->
+    currentStudent != null &&
+    (ph.studentId == currentStudent.id || ph.studentName.contains(currentStudent.name, ignoreCase = true)) &&
+    ph.month.equals(currentMonth, ignoreCase = true) &&
+    ph.status.equals("Paid", ignoreCase = true)
+  }
+
   var selectedPaymentMethod by remember { mutableStateOf(latestVerification?.paymentMethod?.ifBlank { "UPI" } ?: "UPI") }
   var showUploadProofDialog by remember { mutableStateOf(false) }
   var showCashInstructionsDialog by remember { mutableStateOf(false) }
@@ -121,7 +129,7 @@ fun PaymentScreen(
 
   // Payment Status Resolution
   val paymentStatus = when {
-    currentMonthIncome != null || currentMonthVerification?.status == "Approved" || currentMonthVerification?.status == "Paid" -> "Paid"
+    hasPaidHistory || currentMonthIncome != null || currentMonthVerification?.status == "Approved" || currentMonthVerification?.status == "Paid" -> "Paid"
     currentMonthVerification?.status == "Pending Verification" || currentMonthVerification?.status == "Pending" -> "Pending Verification"
     currentMonthVerification?.status == "Awaiting Cash Payment" -> "Awaiting Cash Payment"
     currentMonthVerification?.status == "Rejected" -> "Rejected"
@@ -235,28 +243,32 @@ fun PaymentScreen(
   }
 
   // Full Screenshot Viewer Dialog
-  if (showFullScreenshotDialog && latestVerification != null) {
+  if (showFullScreenshotDialog) {
     AlertDialog(
       onDismissRequest = { showFullScreenshotDialog = false },
       title = { Text("Payment Proof Screenshot", fontWeight = FontWeight.Bold) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(280.dp)
-              .clip(RoundedCornerShape(12.dp))
-          ) {
-            AsyncImage(
-              model = latestVerification.screenshotUrl,
-              contentDescription = "Full Payment Screenshot",
-              modifier = Modifier.fillMaxSize(),
-              contentScale = ContentScale.Fit
-            )
+          if (latestVerification?.screenshotUrl?.isNotBlank() == true) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(280.dp)
+                .clip(RoundedCornerShape(12.dp))
+            ) {
+              AsyncImage(
+                model = latestVerification.screenshotUrl,
+                contentDescription = "Full Payment Screenshot",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit
+              )
+            }
+            Text("UTR Number: ${latestVerification.utrNumber.ifBlank { "N/A" }}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text("Uploaded: ${latestVerification.uploadDate}", fontSize = 11.sp, color = Color.Gray)
+            Text("Status: ${latestVerification.status}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isPaid) Color(0xFF2E7D32) else Color(0xFFE65100))
+          } else {
+            Text("No payment proof uploaded.", fontSize = 14.sp, color = Color.Gray)
           }
-          Text("UTR Number: ${latestVerification.utrNumber.ifBlank { "N/A" }}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-          Text("Uploaded: ${latestVerification.uploadDate}", fontSize = 11.sp, color = Color.Gray)
-          Text("Status: ${latestVerification.status}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isPaid) Color(0xFF2E7D32) else Color(0xFFE65100))
         }
       },
       confirmButton = {
@@ -272,7 +284,7 @@ fun PaymentScreen(
     AlertDialog(
       onDismissRequest = { showDeleteConfirmDialog = false },
       title = { Text("Delete Payment Proof?", fontWeight = FontWeight.Bold) },
-      text = { Text("Are you sure you want to delete this payment submission? Your status will revert to Payment Required.", fontSize = 13.sp) },
+      text = { Text("Are you sure you want to delete this payment proof?", fontSize = 13.sp) },
       confirmButton = {
         Button(
           onClick = {
@@ -310,6 +322,7 @@ fun PaymentScreen(
       initialUtr = latestVerification?.utrNumber.orEmpty(),
       initialScreenshot = latestVerification?.screenshotUrl.orEmpty(),
       initialRemarks = latestVerification?.remarks.orEmpty(),
+      month = currentMonth,
       onDismiss = { showUploadProofDialog = false },
       onSubmitProof = { utr, rawScreenshot, remarks ->
         scope.launch {
@@ -1026,27 +1039,58 @@ fun PaymentScreen(
 
             Button(
               onClick = {
-                val upiId = paymentSettings.upiId.ifBlank { "9381041932-3@ybl" }.trim()
-                val receiverName = paymentSettings.receiverName.ifBlank { "SRI VINAYAKA PG" }.trim()
-                val formattedAmount = String.format(java.util.Locale.US, "%.2f", rawFeeVal)
-                val note = "Hostel Fee $currentMonth - ${currentStudent?.name ?: "Student"}"
-                val refNo = "SVPG-${currentStudent?.id ?: "S100"}-${System.currentTimeMillis() % 100000}"
-                val upiUriStr = "upi://pay?pa=$upiId&pn=${Uri.encode(receiverName)}&am=$formattedAmount&cu=INR&tn=${Uri.encode(note)}&tr=$refNo"
-
                 hasRedirectedUpi = true
-                try {
-                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr))
-                  context.startActivity(intent)
-                } catch (e: Exception) {
+                val pm = context.packageManager
+                val packages = listOf(
+                  "com.google.android.apps.nbu.paisa.user" to "Google Pay",
+                  "com.phonepe.app" to "PhonePe",
+                  "net.one97.paytm" to "Paytm",
+                  "in.org.npci.upiapp" to "BHIM",
+                  "com.dreamplug.androidapp" to "CRED",
+                  "com.amazon.mShop.android.shopping" to "Amazon Pay",
+                  "com.whatsapp" to "WhatsApp",
+                  "com.sbi.upi" to "BHIM SBI Pay",
+                  "com.icicibank.pockets" to "iMobile / Pockets",
+                  "com.hdfcbank.payzapp" to "PayZapp",
+                  "com.mobikwik_new" to "MobiKwik"
+                )
+                val installedApps = mutableListOf<Pair<String, Intent>>()
+                for ((pkg, defaultLabel) in packages) {
                   try {
-                    val chooser = Intent.createChooser(
-                      Intent(Intent.ACTION_VIEW, Uri.parse(upiUriStr)),
-                      "Pay ₹$monthlyFeeAmount via UPI"
-                    )
-                    context.startActivity(chooser)
-                  } catch (e2: Exception) {
-                    showToast("UPI app not found. Please copy UPI ID: $upiId")
+                    val launchIntent = pm.getLaunchIntentForPackage(pkg)
+                    if (launchIntent != null) {
+                      val label = try {
+                        val appInfo = pm.getApplicationInfo(pkg, 0)
+                        pm.getApplicationLabel(appInfo).toString()
+                      } catch (_: Exception) {
+                        defaultLabel
+                      }
+                      installedApps.add(label to launchIntent)
+                    }
+                  } catch (_: Exception) {}
+                }
+
+                if (installedApps.isEmpty()) {
+                  showToast("No UPI app found on this phone.")
+                } else if (installedApps.size == 1) {
+                  try {
+                    context.startActivity(installedApps[0].second)
+                  } catch (_: Exception) {
+                    showToast("No UPI app found on this phone.")
                   }
+                } else {
+                  val appNames = installedApps.map { it.first }.toTypedArray()
+                  android.app.AlertDialog.Builder(context)
+                    .setTitle("Select UPI App")
+                    .setItems(appNames) { _, which ->
+                      try {
+                        context.startActivity(installedApps[which].second)
+                      } catch (_: Exception) {
+                        showToast("No UPI app found on this phone.")
+                      }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
                 }
                 showUploadProofDialog = true
               },
@@ -1130,6 +1174,7 @@ fun PaymentScreen(
     Text("PAYMENT HISTORY", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
     PaymentHistoryPanel(
       incomeList = incomeList,
+      paymentHistoryList = paymentHistoryList,
       currentStudent = currentStudent,
       showToast = showToast
     )
