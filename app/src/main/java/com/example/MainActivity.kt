@@ -172,6 +172,16 @@ data class StudentNotification(
   var isRead: Boolean = false
 )
 
+data class StudentMessage(
+  val id: String = "MSG_${System.currentTimeMillis()}",
+  val studentId: String = "",
+  val studentName: String = "",
+  val message: String = "",
+  val senderName: String = "Admin",
+  val dateTime: String = "",
+  var isRead: Boolean = false
+)
+
 data class WifiInfo(
   val ssid: String = "Sri Vinayaka PG",
   val password: String = "VANIRAJA",
@@ -489,6 +499,34 @@ fun MainGateway(
   var currentPortal by remember { mutableStateOf("login") }
   var toastMessage by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
+
+  // App Update System Check
+  val appVersion = "1.5.0"
+  var remoteUpdateConfig by remember { mutableStateOf<AppUpdateConfig?>(null) }
+  var showUpdateDialog by remember { mutableStateOf(false) }
+
+  LaunchedEffect(Unit) {
+    withContext(Dispatchers.IO) {
+      val cfg = AppUpdateManager.checkRemoteUpdateConfig()
+      if (cfg != null) {
+        if (AppUpdateManager.isOlderVersion(appVersion, cfg.latestVersion) ||
+            AppUpdateManager.isOlderVersion(appVersion, cfg.minimumVersion)) {
+          withContext(Dispatchers.Main) {
+            remoteUpdateConfig = cfg
+            showUpdateDialog = true
+          }
+        }
+      }
+    }
+  }
+
+  if (showUpdateDialog && remoteUpdateConfig != null) {
+    AppUpdateDialog(
+      currentVersion = appVersion,
+      updateConfig = remoteUpdateConfig!!,
+      onDismiss = { showUpdateDialog = false }
+    )
+  }
   val showToast: (String) -> Unit = { msg ->
     scope.launch {
       toastMessage = msg
@@ -917,6 +955,7 @@ fun MainGateway(
           foodConsumptionList = foodConsumptionList,
           adminUsers = adminUsersList,
           wifiInfo = wifiInfo,
+          onUpdatePaymentSettings = { paymentSettings = it },
           onUpdateWifi = { newWifi ->
             wifiInfo = newWifi
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -1022,11 +1061,10 @@ fun CommonLoginScreen(
           modifier = Modifier.fillMaxSize(),
           contentAlignment = Alignment.Center
         ) {
-          Icon(
-            imageVector = Icons.Rounded.Home,
+          Image(
+            painter = androidx.compose.ui.res.painterResource(id = R.drawable.img_official_logo),
             contentDescription = "SRI VINAYAKA PG Logo",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier.fillMaxSize()
           )
         }
       }
@@ -1276,6 +1314,8 @@ fun CommonLoginScreen(
   if (showHelpSupportDialog) {
     HelpAndEmergencySupportDialog(
       supportInfo = supportInfo,
+      isAdmin = false,
+      onSaveSupportPhone = null,
       onDismiss = { showHelpSupportDialog = false },
       showToast = showToast
     )
@@ -1442,6 +1482,7 @@ fun StudentAppLayout(
   studentsList: List<Student> = emptyList(),
   roomsList: List<Room> = emptyList()
 ) {
+  val context = androidx.compose.ui.platform.LocalContext.current
   var currentTab by remember { mutableStateOf("home") }
   var isComplaintFormOpen by remember { mutableStateOf(false) }
   var isAnnouncementsOpen by remember { mutableStateOf(false) }
@@ -1474,8 +1515,12 @@ fun StudentAppLayout(
     // 1. Fetch real stored notifications from Supabase
     try {
       val remoteNotifs = SupabaseRepository.fetchNotifications()
-      newNotifs.addAll(remoteNotifs)
+      val prefs = context.getSharedPreferences("student_notifications_prefs", android.content.Context.MODE_PRIVATE)
+      val deletedSet = prefs.getStringSet("deleted_notif_ids", emptySet()) ?: emptySet()
+      val validNotifs = remoteNotifs.filterNot { it.id in deletedSet }
+      newNotifs.addAll(validNotifs)
     } catch (e: Exception) {
+      if (e is kotlinx.coroutines.CancellationException || e.javaClass.name.contains("CancellationException")) throw e
       e.printStackTrace()
     }
 
@@ -1600,7 +1645,6 @@ fun StudentAppLayout(
   val scope = rememberCoroutineScope()
   val unreadNotificationsCount = notificationsList.count { !it.isRead }
 
-  val context = LocalContext.current
   val notifPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
     onResult = { _ -> }
@@ -1727,11 +1771,10 @@ fun StudentAppLayout(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
               ) {
-                Icon(
-                  imageVector = Icons.Rounded.Home,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(18.dp)
+                Image(
+                  painter = androidx.compose.ui.res.painterResource(id = R.drawable.img_official_logo),
+                  contentDescription = "Sri Vinayaka PG Logo",
+                  modifier = Modifier.fillMaxSize()
                 )
               }
             }
@@ -2045,6 +2088,7 @@ fun NotificationsCenterScreen(
   onClose: () -> Unit,
   showToast: (String) -> Unit
 ) {
+  val context = androidx.compose.ui.platform.LocalContext.current
   var selectedCategory by remember { mutableStateOf("All") }
   var searchQuery by remember { mutableStateOf("") }
   var isRefreshing by remember { mutableStateOf(false) }
@@ -2269,6 +2313,12 @@ fun NotificationsCenterScreen(
               },
               onDelete = {
                 notifications.remove(notif)
+                try {
+                  val prefs = context.getSharedPreferences("student_notifications_prefs", android.content.Context.MODE_PRIVATE)
+                  val deletedSet = prefs.getStringSet("deleted_notif_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                  deletedSet.add(notif.id)
+                  prefs.edit().putStringSet("deleted_notif_ids", deletedSet).apply()
+                } catch (e: Exception) { e.printStackTrace() }
                 showToast("Notification deleted")
               }
             )
@@ -3798,7 +3848,6 @@ fun StudentPaymentScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .verticalScroll(rememberScrollState())
       .padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp)
   ) {
@@ -5364,6 +5413,7 @@ fun AdminAppLayout(
   foodConsumptionList: MutableList<FoodConsumptionLog>,
   adminUsers: MutableList<AdminUser>,
   wifiInfo: WifiInfo,
+  onUpdatePaymentSettings: (PaymentSettings) -> Unit = {},
   onUpdateWifi: (WifiInfo) -> Unit
 ) {
   var activeAdminTab by remember { mutableStateOf("dashboard") }
@@ -5657,6 +5707,7 @@ fun AdminAppLayout(
             paymentSettings = paymentSettings,
             paymentVerificationsList = paymentVerificationsList,
             rooms = rooms,
+            onUpdatePaymentSettings = onUpdatePaymentSettings,
             showToast = showToast
           )
           "manage_food" -> AdminFoodMenuScreen(
@@ -7716,6 +7767,7 @@ fun AdminStudentManagementScreen(
   var searchQuery by remember { mutableStateOf("") }
   var statusFilter by remember { mutableStateOf("All") }
   var selectedStudentForDetails by remember { mutableStateOf<Student?>(null) }
+  var selectedStudentForMessage by remember { mutableStateOf<Student?>(null) }
 
   val boysCount = students.count { it.pgCategory == "Boys PG" }
   val girlsCount = students.count { it.pgCategory == "Girls PG" }
@@ -7967,6 +8019,14 @@ fun AdminStudentManagementScreen(
                       }
                     )
                     DropdownMenuItem(
+                      text = { Text("Send Message 💬", fontSize = 12.sp) },
+                      leadingIcon = { Icon(Icons.Rounded.Message, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) },
+                      onClick = {
+                        showStudentItemMenu = false
+                        selectedStudentForMessage = stu
+                      }
+                    )
+                    DropdownMenuItem(
                       text = { Text("Remove Student", fontSize = 12.sp, color = Color.Red) },
                       leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color.Red, modifier = Modifier.size(16.dp)) },
                       onClick = {
@@ -8075,6 +8135,67 @@ fun AdminStudentManagementScreen(
         onDismiss = { selectedStudentForDetails = null },
         showToast = showToast,
         onEditStudent = onEditRequest
+      )
+    }
+
+    if (selectedStudentForMessage != null) {
+      val targetStu = selectedStudentForMessage!!
+      var messageText by remember { mutableStateOf("") }
+
+      AlertDialog(
+        onDismissRequest = { selectedStudentForMessage = null },
+        title = { Text("Send Message to ${targetStu.name}", fontWeight = FontWeight.Bold) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Room ${targetStu.room} (${targetStu.bed}) • ${targetStu.phone}", fontSize = 11.sp, color = Color.Gray)
+            OutlinedTextField(
+              value = messageText,
+              onValueChange = { messageText = it },
+              label = { Text("Message to Student") },
+              placeholder = { Text("e.g. Please clear your hostel fee dues.") },
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(12.dp),
+              minLines = 3
+            )
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              if (messageText.isBlank()) {
+                showToast("Please enter a message")
+                return@Button
+              }
+              val dateStr = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+              val newMsg = StudentMessage(
+                id = "MSG_${System.currentTimeMillis()}",
+                studentId = targetStu.id,
+                studentName = targetStu.name,
+                message = messageText.trim(),
+                senderName = "Admin",
+                dateTime = dateStr,
+                isRead = false
+              )
+              scope.launch {
+                val ok = SupabaseRepository.saveStudentMessage(newMsg)
+                if (ok) {
+                  showToast("Message sent to ${targetStu.name}!")
+                } else {
+                  showToast("Failed to send message.")
+                }
+              }
+              selectedStudentForMessage = null
+            },
+            shape = RoundedCornerShape(10.dp)
+          ) {
+            Text("Send Message")
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { selectedStudentForMessage = null }) {
+            Text("Cancel")
+          }
+        }
       )
     }
   }
@@ -8763,6 +8884,12 @@ fun PaymentReceiptDialog(
             modifier = Modifier.padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
           ) {
+            Image(
+              painter = androidx.compose.ui.res.painterResource(id = R.drawable.img_official_logo),
+              contentDescription = "SRI VINAYAKA PG Logo",
+              modifier = Modifier.size(48.dp)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             Text("SRI VINAYAKA PG", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
             Text("OFFICIAL PAYMENT RECEIPT", color = Color.White.copy(0.8f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(4.dp))
@@ -8849,9 +8976,23 @@ fun PaymentReceiptDialog(
           ) {
             Text("Close")
           }
+          val receiptContext = androidx.compose.ui.platform.LocalContext.current
           Button(
             onClick = {
-              showToast("Receipt #${incomeRecord.receiptNo} saved to Downloads!")
+              PdfReceiptGenerator.generateAndOpenPaymentReceiptPdf(
+                context = receiptContext,
+                studentName = incomeRecord.studentName,
+                studentId = incomeRecord.studentMobile,
+                roomNumber = incomeRecord.roomNo,
+                paymentMonth = incomeRecord.month,
+                amountPaid = incomeRecord.amount,
+                paymentMethod = incomeRecord.paymentMode,
+                utrNumber = null,
+                receiptNumber = incomeRecord.receiptNo,
+                paymentDate = incomeRecord.date,
+                status = "APPROVED / PAID",
+                pgCategory = incomeRecord.pgCategory
+              )
             },
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D52BF)),
             modifier = Modifier.weight(1f)
@@ -8876,6 +9017,7 @@ fun AdminPaymentManagementScreen(
   paymentVerificationsList: MutableList<PaymentVerification> = remember { mutableStateListOf() },
   rooms: List<Room> = emptyList(),
   adminName: String = "Super Admin (Anil)",
+  onUpdatePaymentSettings: (PaymentSettings) -> Unit = {},
   showToast: (String) -> Unit
 ) {
   var topSectionTab by remember { mutableStateOf("verifications") } // "verifications", "ledger", "settings"
@@ -8979,19 +9121,7 @@ fun AdminPaymentManagementScreen(
     )
   }
 
-  if (showSettingsDialog) {
-    AdminPaymentSettingsDialog(
-      paymentSettings = paymentSettings,
-      onDismiss = { showSettingsDialog = false },
-      onSave = { updatedSettings ->
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-          SupabaseRepository.savePaymentSettings(updatedSettings)
-        }
-        showSettingsDialog = false
-        showToast("UPI Payment Settings updated successfully!")
-      }
-    )
-  }
+
 
   Column(
     modifier = Modifier
@@ -9014,7 +9144,7 @@ fun AdminPaymentManagementScreen(
         verticalAlignment = Alignment.CenterVertically
       ) {
         IconButton(
-          onClick = { showSettingsDialog = true },
+          onClick = { topSectionTab = "settings" },
           modifier = Modifier.size(36.dp)
         ) {
           Icon(Icons.Rounded.Settings, contentDescription = "UPI Settings", tint = MaterialTheme.colorScheme.primary)
@@ -9085,7 +9215,6 @@ fun AdminPaymentManagementScreen(
         selected = topSectionTab == "settings",
         onClick = {
           topSectionTab = "settings"
-          showSettingsDialog = true
         },
         text = {
           Text(
@@ -9124,6 +9253,7 @@ fun AdminPaymentManagementScreen(
           scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             SupabaseRepository.savePaymentSettings(updatedSettings)
           }
+          onUpdatePaymentSettings(updatedSettings)
           showToast("UPI Payment Settings updated & synced with all students!")
         }
       )
@@ -9717,11 +9847,11 @@ fun HostelFeesPanel(
   }
 
   if (showQrCodeDialog) {
-    val upiId = paymentSettings.upiId.ifBlank { "9381041932@ybl" }
-    val receiverName = paymentSettings.receiverName.ifBlank { "SRI VINAYAKA PG" }
+    val upiId = paymentSettings?.upiId.orEmpty().ifBlank { "9381041932@ybl" }
+    val receiverName = paymentSettings?.receiverName.orEmpty().ifBlank { "SRI VINAYAKA PG" }
     val note = "Hostel Fee $currentMonth - ${currentStudent?.name ?: "Student"}"
     val upiUriStr = "upi://pay?pa=$upiId&pn=${Uri.encode(receiverName)}&am=$rawFeeVal&tn=${Uri.encode(note)}&cu=INR"
-    val qrUrl = paymentSettings.qrCodeUrl.ifBlank { "https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${Uri.encode(upiUriStr)}" }
+    val qrUrl = paymentSettings?.qrCodeUrl.orEmpty().ifBlank { "https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${Uri.encode(upiUriStr)}" }
 
     AlertDialog(
       onDismissRequest = { showQrCodeDialog = false },
@@ -9810,9 +9940,9 @@ fun HostelFeesPanel(
       monthlyFeeAmount = monthlyFeeAmount,
       rawFeeVal = rawFeeVal,
       paymentSettings = paymentSettings,
-      initialUtr = latestVerification?.utrNumber.orEmpty(),
-      initialScreenshot = latestVerification?.screenshotUrl.orEmpty(),
-      initialRemarks = latestVerification?.remarks.orEmpty(),
+      initialUtr = "",
+      initialScreenshot = "",
+      initialRemarks = "",
       onDismiss = { showUploadProofDialog = false },
       onSubmitProof = { utr, rawScreenshot, remarks ->
         scope.launch {
@@ -10759,15 +10889,15 @@ fun AdminUpiSettingsPanel(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var hostelName by remember(paymentSettings) { mutableStateOf(paymentSettings.hostelName) }
-  var upiId by remember(paymentSettings) { mutableStateOf(paymentSettings.upiId) }
-  var receiverName by remember(paymentSettings) { mutableStateOf(paymentSettings.receiverName) }
-  var phoneNumber by remember(paymentSettings) { mutableStateOf(paymentSettings.phoneNumber) }
-  var supportPhone by remember(paymentSettings) { mutableStateOf(paymentSettings.supportPhone) }
-  var qrCodeUrl by remember(paymentSettings) { mutableStateOf(paymentSettings.qrCodeUrl) }
-  var bankName by remember(paymentSettings) { mutableStateOf(paymentSettings.bankName) }
-  var accountNumber by remember(paymentSettings) { mutableStateOf(paymentSettings.accountNumber) }
-  var ifsc by remember(paymentSettings) { mutableStateOf(paymentSettings.ifsc) }
+  var hostelName by remember(paymentSettings) { mutableStateOf(paymentSettings?.hostelName.orEmpty()) }
+  var upiId by remember(paymentSettings) { mutableStateOf(paymentSettings?.upiId.orEmpty()) }
+  var receiverName by remember(paymentSettings) { mutableStateOf(paymentSettings?.receiverName.orEmpty()) }
+  var phoneNumber by remember(paymentSettings) { mutableStateOf(paymentSettings?.phoneNumber.orEmpty()) }
+  var supportPhone by remember(paymentSettings) { mutableStateOf(paymentSettings?.supportPhone.orEmpty()) }
+  var qrCodeUrl by remember(paymentSettings) { mutableStateOf(paymentSettings?.qrCodeUrl.orEmpty()) }
+  var bankName by remember(paymentSettings) { mutableStateOf(paymentSettings?.bankName.orEmpty()) }
+  var accountNumber by remember(paymentSettings) { mutableStateOf(paymentSettings?.accountNumber.orEmpty()) }
+  var ifsc by remember(paymentSettings) { mutableStateOf(paymentSettings?.ifsc.orEmpty()) }
   var isUploadingQr by remember { mutableStateOf(false) }
 
   val qrLauncher = rememberLauncherForActivityResult(
@@ -11061,7 +11191,7 @@ fun AdminUpiSettingsPanel(
               return@Button
             }
             val updated = PaymentSettings(
-              id = paymentSettings.id,
+              id = paymentSettings?.id ?: "PS001",
               hostelName = hostelName.ifBlank { "SRI VINAYAKA PG" },
               upiId = upiId.ifBlank { "9381041932@ybl" },
               receiverName = receiverName.ifBlank { "SRI VINAYAKA PG" },
@@ -11104,7 +11234,7 @@ fun AdminPaymentSettingsDialog(
       }
     },
     text = {
-      Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+      Box(modifier = Modifier.fillMaxWidth()) {
         AdminUpiSettingsPanel(
           paymentSettings = paymentSettings,
           onSave = { updated ->
@@ -11476,6 +11606,9 @@ fun AdminPaymentVerificationScreen(
   var selectedVerificationForImage by remember { mutableStateOf<PaymentVerification?>(null) }
   var rejectionDialogPv by remember { mutableStateOf<PaymentVerification?>(null) }
   var rejectionReasonInput by remember { mutableStateOf("") }
+  var editingPaymentPv by remember { mutableStateOf<PaymentVerification?>(null) }
+  var resetPaymentPv by remember { mutableStateOf<PaymentVerification?>(null) }
+  var approvePaymentPv by remember { mutableStateOf<PaymentVerification?>(null) }
   val scope = rememberCoroutineScope()
 
   val upiVerifications = paymentVerificationsList.filter {
@@ -11498,6 +11631,370 @@ fun AdminPaymentVerificationScreen(
     matchesTab && matchesSearch
   }
 
+  if (editingPaymentPv != null) {
+    val pv = editingPaymentPv!!
+    var editAmount by remember(pv) { mutableStateOf(pv.amount.toString()) }
+    var editMethod by remember(pv) { mutableStateOf(pv.paymentMethod) }
+    var editMonth by remember(pv) { mutableStateOf(pv.month) }
+    var editUtr by remember(pv) { mutableStateOf(pv.utrNumber) }
+    var editStatus by remember(pv) { mutableStateOf(pv.status) }
+    var editRemarks by remember(pv) { mutableStateOf(pv.remarks) }
+    var editRejectionReason by remember(pv) { mutableStateOf(pv.rejectionReason) }
+
+    AlertDialog(
+      onDismissRequest = { editingPaymentPv = null },
+      title = { Text("Edit Payment Details", fontWeight = FontWeight.Bold) },
+      text = {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.verticalScroll(rememberScrollState())
+        ) {
+          OutlinedTextField(
+            value = editAmount,
+            onValueChange = { editAmount = it },
+            label = { Text("Amount Paid (₹)") },
+            modifier = Modifier.fillMaxWidth()
+          )
+          OutlinedTextField(
+            value = editMethod,
+            onValueChange = { editMethod = it },
+            label = { Text("Payment Method") },
+            modifier = Modifier.fillMaxWidth()
+          )
+          OutlinedTextField(
+            value = editMonth,
+            onValueChange = { editMonth = it },
+            label = { Text("Month") },
+            modifier = Modifier.fillMaxWidth()
+          )
+          OutlinedTextField(
+            value = editUtr,
+            onValueChange = { editUtr = it },
+            label = { Text("UTR / Ref Number") },
+            modifier = Modifier.fillMaxWidth()
+          )
+          
+          Text("Status", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Pending Verification", "Approved", "Rejected").forEach { st ->
+              FilterChip(
+                selected = editStatus == st,
+                onClick = { editStatus = st },
+                label = { Text(st, fontSize = 11.sp) }
+              )
+            }
+          }
+          
+          if (editStatus == "Rejected") {
+            OutlinedTextField(
+              value = editRejectionReason,
+              onValueChange = { editRejectionReason = it },
+              label = { Text("Rejection Reason") },
+              modifier = Modifier.fillMaxWidth()
+            )
+          }
+          
+          OutlinedTextField(
+            value = editRemarks,
+            onValueChange = { editRemarks = it },
+            label = { Text("Remarks") },
+            modifier = Modifier.fillMaxWidth()
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val amountVal = editAmount.toDoubleOrNull() ?: pv.amount
+            val updatedPv = pv.copy(
+              amount = amountVal,
+              paymentMethod = editMethod,
+              month = editMonth,
+              utrNumber = editUtr,
+              status = editStatus,
+              remarks = editRemarks,
+              rejectionReason = if (editStatus == "Rejected") editRejectionReason else ""
+            )
+            
+            scope.launch {
+              val (ok, err) = SupabaseRepository.savePaymentVerificationResult(updatedPv)
+              if (!ok) {
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                  showToast("Failed to save: $err")
+                }
+                return@launch
+              }
+              
+              val pvIdx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
+              if (pvIdx != -1) {
+                paymentVerificationsList[pvIdx] = updatedPv
+              }
+              
+              if (editStatus == "Approved") {
+                val currentDateStr = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+                val receiptNo = pv.receiptNo.ifBlank { "SVPGR-2026-${System.currentTimeMillis() % 100000}" }
+                
+                val newIncome = IncomeRecord(
+                  id = "INC_${pv.id.replace("PV_", "")}",
+                  studentName = pv.studentName,
+                  category = "Monthly Fee",
+                  amount = amountVal,
+                  date = currentDateStr,
+                  paymentMode = editMethod,
+                  pgCategory = pv.pgCategory,
+                  receiptNo = receiptNo,
+                  month = editMonth,
+                  roomNo = pv.roomNo,
+                  bedNo = pv.bedNo,
+                  studentMobile = pv.studentMobile,
+                  receivedBy = adminName,
+                  remarks = "UPI Verified & Approved (UTR: $editUtr)",
+                  status = "Paid"
+                )
+                SupabaseRepository.saveIncomeRecord(newIncome)
+                
+                val phRecord = PaymentHistoryRecord(
+                  id = "PH_${pv.id.replace("PV_", "")}",
+                  studentId = pv.studentId,
+                  studentName = pv.studentName,
+                  roomNo = pv.roomNo,
+                  amount = amountVal,
+                  month = editMonth,
+                  paymentMethod = editMethod,
+                  utrNumber = editUtr,
+                  receiptNumber = receiptNo,
+                  approvalDate = currentDateStr,
+                  approvedBy = adminName,
+                  status = "Paid"
+                )
+                SupabaseRepository.savePaymentHistory(phRecord)
+                
+                val notif = StudentNotification(
+                  id = "N${System.currentTimeMillis() % 10000}",
+                  category = "Fee Notifications",
+                  title = "Payment Approved 🎉",
+                  message = "Your UPI payment of ₹${amountVal.toInt()} for $editMonth was verified and approved by Admin. Receipt #$receiptNo.",
+                  dateTime = "Just Now"
+                )
+                SupabaseRepository.saveNotification(notif, pv.studentId)
+                
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                  incomeList.removeAll { it.id == newIncome.id }
+                  incomeList.add(0, newIncome)
+                  paymentHistoryList.removeAll { it.id == phRecord.id }
+                  paymentHistoryList.add(0, phRecord)
+                  notificationsList.add(0, notif)
+                }
+                
+                val stuIdx = studentsList.indexOfFirst { it.id == pv.studentId || (it.name == pv.studentName && it.phone == pv.studentMobile) }
+                if (stuIdx != -1) {
+                  studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Paid")
+                  SupabaseRepository.saveStudent(studentsList[stuIdx])
+                }
+              } else {
+                val incId = "INC_${pv.id.replace("PV_", "")}"
+                val phId = "PH_${pv.id.replace("PV_", "")}"
+                
+                SupabaseRepository.deleteIncomeRecord(incId)
+                SupabaseRepository.deletePaymentHistory(phId)
+                
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                  incomeList.removeAll { it.id == incId }
+                  paymentHistoryList.removeAll { it.id == phId }
+                }
+                
+                val stuIdx = studentsList.indexOfFirst { it.id == pv.studentId || (it.name == pv.studentName && it.phone == pv.studentMobile) }
+                if (stuIdx != -1) {
+                  studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Pending")
+                  SupabaseRepository.saveStudent(studentsList[stuIdx])
+                }
+              }
+              
+              withContext(kotlinx.coroutines.Dispatchers.Main) {
+                showToast("Payment details updated successfully!")
+                editingPaymentPv = null
+              }
+            }
+          }
+        ) {
+          Text("Save Changes")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { editingPaymentPv = null }) {
+          Text("Cancel")
+        }
+      }
+    )
+  }
+
+  if (resetPaymentPv != null) {
+    val pv = resetPaymentPv!!
+    AlertDialog(
+      onDismissRequest = { resetPaymentPv = null },
+      title = { Text("Reset Payment Verification?") },
+      text = { Text("Are you sure you want to reset the verification state of this payment for ${pv.studentName}? This will revert any approved status, remove it from income/receipt lists, and reset the student's status back to pending/unverified.") },
+      confirmButton = {
+        Button(
+          onClick = {
+            val updatedPv = pv.copy(
+              status = "Pending Verification",
+              approvedBy = "",
+              approvalDate = "",
+              receiptNo = "",
+              rejectionReason = ""
+            )
+            scope.launch {
+              val (ok, err) = SupabaseRepository.savePaymentVerificationResult(updatedPv)
+              if (!ok) {
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                  showToast("Failed to reset: $err")
+                }
+                return@launch
+              }
+              
+              val incId = "INC_${pv.id.replace("PV_", "")}"
+              val phId = "PH_${pv.id.replace("PV_", "")}"
+              SupabaseRepository.deleteIncomeRecord(incId)
+              SupabaseRepository.deletePaymentHistory(phId)
+              
+              withContext(kotlinx.coroutines.Dispatchers.Main) {
+                val pvIdx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
+                if (pvIdx != -1) {
+                  paymentVerificationsList[pvIdx] = updatedPv
+                }
+                incomeList.removeAll { it.id == incId }
+                paymentHistoryList.removeAll { it.id == phId }
+              }
+              
+              val stuIdx = studentsList.indexOfFirst { it.id == pv.studentId || (it.name == pv.studentName && it.phone == pv.studentMobile) }
+              if (stuIdx != -1) {
+                studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Pending")
+                SupabaseRepository.saveStudent(studentsList[stuIdx])
+              }
+              
+              withContext(kotlinx.coroutines.Dispatchers.Main) {
+                showToast("Payment reset successfully!")
+                resetPaymentPv = null
+              }
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+        ) {
+          Text("Reset Payment")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { resetPaymentPv = null }) {
+          Text("Cancel")
+        }
+      }
+    )
+  }
+
+  if (approvePaymentPv != null) {
+    val pv = approvePaymentPv!!
+    AlertDialog(
+      onDismissRequest = { approvePaymentPv = null },
+      title = { Text("Approve Payment?") },
+      text = { Text("Verify and approve ₹${pv.amount} payment for ${pv.studentName}?") },
+      confirmButton = {
+        Button(
+          onClick = {
+            val currentDateStr = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+            val receiptNo = "SVPGR-2026-${System.currentTimeMillis() % 100000}"
+
+            val updatedPv = pv.copy(
+              status = "Approved",
+              approvedBy = adminName,
+              approvalDate = currentDateStr,
+              receiptNo = receiptNo
+            )
+
+            val newIncome = IncomeRecord(
+              id = "INC_${pv.id.replace("PV_", "")}",
+              studentName = pv.studentName,
+              category = "Monthly Fee",
+              amount = pv.amount,
+              date = currentDateStr,
+              paymentMode = pv.paymentMethod.ifBlank { "UPI" },
+              pgCategory = pv.pgCategory,
+              receiptNo = receiptNo,
+              month = pv.month,
+              roomNo = pv.roomNo,
+              bedNo = pv.bedNo,
+              studentMobile = pv.studentMobile,
+              receivedBy = adminName,
+              remarks = "UPI Verified & Approved (UTR: ${pv.utrNumber})",
+              status = "Paid"
+            )
+
+            val stuIdx = studentsList.indexOfFirst { it.id == pv.studentId || (it.name == pv.studentName && it.phone == pv.studentMobile) }
+
+            scope.launch {
+              val (pvSuccess, pvErr) = SupabaseRepository.savePaymentVerificationResult(updatedPv)
+              if (!pvSuccess) {
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                  showToast("❌ Failed to approve: $pvErr")
+                }
+                return@launch
+              }
+
+              val phRecord = PaymentHistoryRecord(
+                id = "PH_${pv.id.replace("PV_", "")}",
+                studentId = updatedPv.studentId,
+                studentName = updatedPv.studentName,
+                roomNo = updatedPv.roomNo,
+                amount = updatedPv.amount,
+                month = updatedPv.month,
+                paymentMethod = updatedPv.paymentMethod.ifBlank { "UPI" },
+                utrNumber = updatedPv.utrNumber,
+                receiptNumber = receiptNo,
+                approvalDate = currentDateStr,
+                approvedBy = adminName,
+                status = "Paid"
+              )
+              SupabaseRepository.savePaymentHistory(phRecord)
+              SupabaseRepository.saveIncomeRecord(newIncome)
+              if (stuIdx != -1) {
+                SupabaseRepository.saveStudent(studentsList[stuIdx])
+              }
+
+              val notif = StudentNotification(
+                id = "N${System.currentTimeMillis() % 10000}",
+                category = "Fee Notifications",
+                title = "Payment Approved 🎉",
+                message = "Your UPI payment of ₹${pv.amount.toInt()} for ${pv.month} was verified and approved by Admin. Receipt #${receiptNo}.",
+                dateTime = "Just Now"
+              )
+              SupabaseRepository.saveNotification(notif, updatedPv.studentId)
+
+              withContext(kotlinx.coroutines.Dispatchers.Main) {
+                val pvIdx = paymentVerificationsList.indexOfFirst { it.id == pv.id }
+                if (pvIdx != -1) paymentVerificationsList[pvIdx] = updatedPv
+                incomeList.add(0, newIncome)
+                paymentHistoryList.add(0, phRecord)
+                if (stuIdx != -1) {
+                  studentsList[stuIdx] = studentsList[stuIdx].copy(status = "Paid")
+                }
+                notificationsList.add(0, notif)
+                showToast("Payment approved for ${pv.studentName}!")
+                approvePaymentPv = null
+              }
+            }
+          }
+        ) {
+          Text("Approve")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { approvePaymentPv = null }) {
+          Text("Cancel")
+        }
+      }
+    )
+  }
+
   if (selectedVerificationForImage != null) {
     val pv = selectedVerificationForImage!!
     AlertDialog(
@@ -11518,12 +12015,25 @@ fun AdminPaymentVerificationScreen(
               .background(Color(0xFFF1F5F9)),
             contentAlignment = Alignment.Center
           ) {
-            if (pv.screenshotUrl.isNotBlank()) {
-              AsyncImage(
-                model = pv.screenshotUrl,
-                contentDescription = "Full Screenshot",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit
+            val isExpired = try {
+              val sdf = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH)
+              val date = try { sdf.parse(pv.uploadDate) } catch (e: Exception) { null }
+              if (date != null) {
+                (System.currentTimeMillis() - date.time) > 30L * 24 * 60 * 60 * 1000L
+              } else false
+            } catch (e: Exception) { false }
+
+            if (isExpired) {
+              Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(40.dp), tint = Color.Gray)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("🔒 Payment Proof Expired (>30 Days)", fontWeight = FontWeight.Bold, color = Color.Gray, fontSize = 13.sp, textAlign = TextAlign.Center)
+                Text("Financial metadata & transaction records remain preserved.", fontSize = 11.sp, color = Color.Gray, textAlign = TextAlign.Center)
+              }
+            } else if (pv.screenshotUrl.isNotBlank()) {
+              ZoomableImage(
+                url = pv.screenshotUrl,
+                modifier = Modifier.fillMaxSize()
               )
             } else {
               Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -11757,6 +12267,32 @@ fun AdminPaymentVerificationScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
       ) {
         filteredVerifications.forEach { pv ->
+          val student = studentsList.find { it.id == pv.studentId || (it.name == pv.studentName && it.phone == pv.studentMobile) }
+          val rawFeeVal = (student?.monthlyFee?.replace(",", "")?.toDoubleOrNull() ?: pv.amount).let { if (it <= 0) pv.amount else it }
+          
+          val studentVerifs = paymentVerificationsList.filter {
+            it.studentId == pv.studentId || it.studentName.equals(pv.studentName, ignoreCase = true)
+          }
+          val approvedVerifsSum = studentVerifs.filter {
+            it.month.equals(pv.month, ignoreCase = true) &&
+            (it.status.equals("Approved", ignoreCase = true) || it.status.equals("Paid", ignoreCase = true))
+          }.sumOf { it.amount }
+
+          val approvedIncSum = incomeList.filter { inc ->
+            (inc.studentName.equals(pv.studentName, ignoreCase = true) || inc.studentMobile.contains(pv.studentMobile.takeLast(10))) &&
+            inc.month.equals(pv.month, ignoreCase = true) &&
+            (inc.status.equals("Paid", ignoreCase = true) || inc.status.equals("Approved", ignoreCase = true))
+          }.sumOf { it.amount }
+
+          val approvedHistSum = paymentHistoryList.filter { ph ->
+            (ph.studentId == pv.studentId || ph.studentName.equals(pv.studentName, ignoreCase = true)) &&
+            ph.month.equals(pv.month, ignoreCase = true) &&
+            (ph.status.equals("Paid", ignoreCase = true) || ph.status.equals("Approved", ignoreCase = true))
+          }.sumOf { it.amount }
+
+          val approvedTotalSum = maxOf(approvedVerifsSum, maxOf(approvedIncSum, approvedHistSum)).coerceAtMost(rawFeeVal)
+          val remainingAmount = (rawFeeVal - approvedTotalSum).coerceAtLeast(0.0)
+
           Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             shape = RoundedCornerShape(18.dp),
@@ -11770,42 +12306,106 @@ fun AdminPaymentVerificationScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
               ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                   Text(pv.studentName, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                  Text("Room ${pv.roomNo} • ${pv.bedNo} • ${pv.pgCategory}", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Medium)
+                  Text("Student ID: ${pv.studentId.ifBlank { student?.id ?: "S100" }}", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
+                  Text("Room ${pv.roomNo} • Bed ${pv.bedNo} • ${pv.pgCategory}", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Medium)
                   Text("Mobile: ${pv.studentMobile}", fontSize = 11.sp, color = Color.Gray)
+                  Text("Month: ${pv.month}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
-                Surface(
-                  color = when (pv.status) {
-                    "Approved", "Paid" -> Color(0xFFE8F5E9)
-                    "Rejected" -> Color(0xFFFFEBEE)
-                    else -> Color(0xFFFFF3E0)
-                  },
-                  shape = RoundedCornerShape(20.dp),
-                  border = BorderStroke(
-                    1.dp,
-                    when (pv.status) {
-                      "Approved", "Paid" -> Color(0xFFA5D6A7)
-                      "Rejected" -> Color(0xFFFFCDD2)
-                      else -> Color(0xFFFFCC80)
-                    }
-                  )
-                ) {
-                  Text(
-                    text = when (pv.status) {
-                      "Approved", "Paid" -> "✅ APPROVED"
-                      "Rejected" -> "❌ REJECTED"
-                      else -> "⏳ PENDING"
-                    },
+                
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Surface(
                     color = when (pv.status) {
-                      "Approved", "Paid" -> Color(0xFF2E7D32)
-                      "Rejected" -> Color.Red
-                      else -> Color(0xFFE65100)
+                      "Approved", "Paid" -> Color(0xFFE8F5E9)
+                      "Rejected" -> Color(0xFFFFEBEE)
+                      else -> Color(0xFFFFF3E0)
                     },
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                  )
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(
+                      1.dp,
+                      when (pv.status) {
+                        "Approved", "Paid" -> Color(0xFFA5D6A7)
+                        "Rejected" -> Color(0xFFFFCDD2)
+                        else -> Color(0xFFFFCC80)
+                      }
+                    )
+                  ) {
+                    Text(
+                      text = when (pv.status) {
+                        "Approved", "Paid" -> "✅ APPROVED"
+                        "Rejected" -> "❌ REJECTED"
+                        else -> "⏳ PENDING"
+                      },
+                      color = when (pv.status) {
+                        "Approved", "Paid" -> Color(0xFF2E7D32)
+                        "Rejected" -> Color.Red
+                        else -> Color(0xFFE65100)
+                      },
+                      fontSize = 10.sp,
+                      fontWeight = FontWeight.ExtraBold,
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                  }
+
+                  var showMenu by remember { mutableStateOf(false) }
+                  Box {
+                    IconButton(
+                      onClick = { showMenu = true },
+                      modifier = Modifier.size(36.dp)
+                    ) {
+                      Icon(Icons.Rounded.MoreVert, contentDescription = "More Actions")
+                    }
+                    DropdownMenu(
+                      expanded = showMenu,
+                      onDismissRequest = { showMenu = false }
+                    ) {
+                      if (pv.screenshotUrl.isNotBlank()) {
+                        DropdownMenuItem(
+                          text = { Text("View Payment Proof 📷", fontSize = 13.sp) },
+                          onClick = {
+                            showMenu = false
+                            selectedVerificationForImage = pv
+                          }
+                        )
+                      }
+                      DropdownMenuItem(
+                        text = { Text("Edit Payment 📝", fontSize = 13.sp) },
+                        onClick = {
+                          showMenu = false
+                          editingPaymentPv = pv
+                        }
+                      )
+                      if (pv.status == "Approved" || pv.status == "Paid" || pv.status == "Rejected") {
+                        DropdownMenuItem(
+                          text = { Text("Reset Payment 🔄", fontSize = 13.sp) },
+                          onClick = {
+                            showMenu = false
+                            resetPaymentPv = pv
+                          }
+                        )
+                      }
+                      if (pv.status == "Pending Verification" || pv.status == "Pending") {
+                        DropdownMenuItem(
+                          text = { Text("Approve Payment ✅", fontSize = 13.sp) },
+                          onClick = {
+                            showMenu = false
+                            approvePaymentPv = pv
+                          }
+                        )
+                      }
+                      if (pv.status == "Pending Verification" || pv.status == "Pending") {
+                        DropdownMenuItem(
+                          text = { Text("Reject Payment ❌", fontSize = 13.sp) },
+                          onClick = {
+                            showMenu = false
+                            rejectionDialogPv = pv
+                            rejectionReasonInput = ""
+                          }
+                        )
+                      }
+                    }
+                  }
                 }
               }
 
@@ -11813,12 +12413,31 @@ fun AdminPaymentVerificationScreen(
 
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
-                  Text("Amount Paid", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
-                  Text("₹${"%,.0f".format(pv.amount)}", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF14824C))
+                  Text("Monthly Fee", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
+                  Text("₹${"%,.0f".format(rawFeeVal)}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Column {
+                  Text("Submitted", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
+                  Text("₹${"%,.0f".format(pv.amount)}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1565C0))
+                }
+                Column {
+                  Text("Approved Total", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
+                  Text("₹${"%,.0f".format(approvedTotalSum)}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF2E7D32))
+                }
+                Column {
+                  Text("Remaining Dues", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
+                  Text("₹${"%,.0f".format(remainingAmount)}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = if (remainingAmount > 0) Color.Red else Color(0xFF2E7D32))
+                }
+              }
+
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
                   Text("UTR / Trans ID", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
-                  Text(pv.utrNumber.ifBlank { "N/A" }, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                  Text(pv.utrNumber.ifBlank { "N/A" }, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                }
+                Column {
+                  Text("Method", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
+                  Text(pv.paymentMethod, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
                 Column {
                   Text("Uploaded On", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
@@ -11827,14 +12446,37 @@ fun AdminPaymentVerificationScreen(
               }
 
               if (pv.screenshotUrl.isNotBlank()) {
-                OutlinedButton(
-                  onClick = { selectedVerificationForImage = pv },
-                  modifier = Modifier.fillMaxWidth(),
-                  shape = RoundedCornerShape(10.dp)
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0F172A))
+                    .clickable { selectedVerificationForImage = pv },
+                  contentAlignment = Alignment.Center
                 ) {
-                  Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text("View Uploaded Screenshot Proof 📷", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                  AsyncImage(
+                    model = pv.screenshotUrl,
+                    contentDescription = "Payment Proof Thumbnail",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
+                  )
+                  Surface(
+                    modifier = Modifier
+                      .align(Alignment.BottomEnd)
+                      .padding(8.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Black.copy(alpha = 0.7f)
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                      Icon(Icons.Rounded.ZoomIn, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                      Text("Tap to Zoom", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                  }
                 }
               }
 
@@ -11991,10 +12633,58 @@ fun AdminPaymentVerificationScreen(
 }
 
 @Composable
+fun ZoomableImage(
+  url: String,
+  modifier: Modifier = Modifier
+) {
+  var scale by remember { mutableStateOf(1f) }
+  var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(12.dp))
+      .background(Color.Black)
+      .pointerInput(Unit) {
+        detectTapGestures(
+          onDoubleTap = {
+            if (scale > 1f) {
+              scale = 1f
+              offset = androidx.compose.ui.geometry.Offset.Zero
+            } else {
+              scale = 3f
+            }
+          }
+        )
+      }
+      .pointerInput(Unit) {
+        detectTransformGestures { _, pan, zoom, _ ->
+          scale = (scale * zoom).coerceIn(1f, 5f)
+          offset = if (scale > 1f) offset + pan else androidx.compose.ui.geometry.Offset.Zero
+        }
+      }
+  ) {
+    AsyncImage(
+      model = url,
+      contentDescription = "Zoomable Proof Image",
+      modifier = Modifier
+        .fillMaxSize()
+        .graphicsLayer(
+          scaleX = scale,
+          scaleY = scale,
+          translationX = offset.x,
+          translationY = offset.y
+        ),
+      contentScale = ContentScale.Fit
+    )
+  }
+}
+
+@Composable
 fun PaymentHistoryPanel(
   incomeList: List<IncomeRecord> = emptyList(),
   paymentHistoryList: List<PaymentHistoryRecord> = emptyList(),
   currentStudent: Student? = null,
+  modifier: Modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
   showToast: (String) -> Unit
 ) {
   var selectedReceipt by remember { mutableStateOf<IncomeRecord?>(null) }
@@ -12047,6 +12737,9 @@ fun PaymentHistoryPanel(
   }
 
   val displayList = combinedItems.sortedByDescending { it.id }
+  val currentMonthStr = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+  val currentMonthItems = displayList.filter { it.month.equals(currentMonthStr, ignoreCase = true) }
+  val previousMonthItems = displayList.filter { !it.month.equals(currentMonthStr, ignoreCase = true) }
 
   if (selectedReceipt != null) {
     PaymentReceiptDialog(
@@ -12056,65 +12749,112 @@ fun PaymentHistoryPanel(
     )
   }
 
-  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    if (displayList.isEmpty()) {
+  Column(
+    modifier = modifier,
+    verticalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    // 1. CURRENT MONTH SECTION
+    Text(
+      text = "CURRENT MONTH ($currentMonthStr)",
+      fontSize = 11.sp,
+      fontWeight = FontWeight.Bold,
+      color = MaterialTheme.colorScheme.primary,
+      modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+    )
+
+    if (currentMonthItems.isEmpty()) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(0.3f)),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Box(modifier = Modifier.padding(16.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+          Text("No payments submitted for $currentMonthStr yet.", color = Color.Gray, fontSize = 12.sp)
+        }
+      }
+    } else {
+      currentMonthItems.forEach { inc ->
+        HistoryRecordCard(inc = inc, onReceiptClick = { selectedReceipt = it })
+      }
+    }
+
+    // 2. PREVIOUS MONTHS SECTION
+    if (previousMonthItems.isNotEmpty()) {
+      Spacer(modifier = Modifier.height(6.dp))
+      Text(
+        text = "PREVIOUS MONTHS",
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        color = Color.Gray,
+        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+      )
+
+      previousMonthItems.forEach { inc ->
+        HistoryRecordCard(inc = inc, onReceiptClick = { selectedReceipt = it })
+      }
+    } else if (currentMonthItems.isEmpty()) {
+      // Entire history is empty
       Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
       ) {
         Box(modifier = Modifier.padding(24.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-          Text("No payment history recorded yet.", color = Color.Gray, fontSize = 13.sp)
+          Text("No previous payment history recorded.", color = Color.Gray, fontSize = 13.sp)
         }
       }
-    } else {
-      displayList.forEach { inc ->
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          shape = RoundedCornerShape(16.dp),
-          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    }
+  }
+}
+
+@Composable
+private fun HistoryRecordCard(
+  inc: IncomeRecord,
+  onReceiptClick: (IncomeRecord) -> Unit
+) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    shape = RoundedCornerShape(16.dp),
+    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(14.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(inc.month, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          Surface(
+            color = if (inc.paymentMode.equals("Cash", ignoreCase = true)) Color(0xFFFFF3E0) else Color(0xFFE3F2FD),
+            shape = RoundedCornerShape(6.dp)
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(inc.month, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Surface(
-                  color = if (inc.paymentMode.equals("Cash", ignoreCase = true)) Color(0xFFFFF3E0) else Color(0xFFE3F2FD),
-                  shape = RoundedCornerShape(6.dp)
-                ) {
-                  Text(
-                    if (inc.paymentMode.equals("Cash", ignoreCase = true)) "💵 Cash" else "💳 ${inc.paymentMode}",
-                    color = if (inc.paymentMode.equals("Cash", ignoreCase = true)) Color(0xFFE65100) else Color(0xFF1565C0),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                  )
-                }
-              }
-              Text("₹${"%,.0f".format(inc.amount)} • Paid on ${inc.date}", fontSize = 11.sp, color = Color.Gray)
-              Text("Receipt #${inc.receiptNo} • Recv by ${inc.receivedBy}", fontSize = 10.sp, color = Color.LightGray)
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              Surface(color = Color(0xFFE7F8EF), shape = RoundedCornerShape(8.dp)) {
-                Text("PAID", color = Color(0xFF14824C), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-              }
-
-              OutlinedButton(
-                onClick = { selectedReceipt = inc },
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-              ) {
-                Text("Receipt", fontSize = 10.sp, fontWeight = FontWeight.Bold)
-              }
-            }
+            Text(
+              if (inc.paymentMode.equals("Cash", ignoreCase = true)) "💵 Cash" else "💳 ${inc.paymentMode}",
+              color = if (inc.paymentMode.equals("Cash", ignoreCase = true)) Color(0xFFE65100) else Color(0xFF1565C0),
+              fontSize = 10.sp,
+              fontWeight = FontWeight.Bold,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
           }
+        }
+        Text("₹${"%,.0f".format(inc.amount)} • Paid on ${inc.date}", fontSize = 11.sp, color = Color.Gray)
+        Text("Receipt #${inc.receiptNo} • Recv by ${inc.receivedBy}", fontSize = 10.sp, color = Color.LightGray)
+      }
+
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Surface(color = Color(0xFFE7F8EF), shape = RoundedCornerShape(8.dp)) {
+          Text("PAID", color = Color(0xFF14824C), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+        }
+
+        OutlinedButton(
+          onClick = { onReceiptClick(inc) },
+          shape = RoundedCornerShape(8.dp),
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+          Text("Receipt", fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
       }
     }
@@ -16492,25 +17232,29 @@ fun AdminIncomeReportScreen(
   var searchQuery by remember { mutableStateOf("") }
   var dateFilterMode by remember { mutableStateOf("All") } // "All", "Today", "This Month", "Date Search"
   var customDateQuery by remember { mutableStateOf("") }
-  var paymentMethodFilter by remember { mutableStateOf("All") } // "All", "Cash", "UPI", "Online"
-  var pgCategoryFilter by remember { mutableStateOf("All") } // "All", "Boys PG", "Girls PG"
+  var pgCategoryFilter by remember { mutableStateOf("Boys PG") } // Default to "Boys PG" as primary filter category
 
-  // Calculation totals
-  val todayTotal = incomeList.filter { inc ->
+  // Filter list by selected PG Category FIRST to ensure Today, Month, and Total income cards use real PG data!
+  val pgFilteredIncomeList = incomeList.filter { inc ->
+    inc.pgCategory.equals(pgCategoryFilter, ignoreCase = true)
+  }
+
+  // Calculation totals using pgFilteredIncomeList
+  val todayTotal = pgFilteredIncomeList.filter { inc ->
     inc.date.equals(todayDateStr, ignoreCase = true) || inc.date.startsWith(todayDateStr.take(6), ignoreCase = true)
   }.sumOf { it.amount }
 
-  val monthlyTotal = incomeList.filter { inc ->
+  val monthlyTotal = pgFilteredIncomeList.filter { inc ->
     inc.date.contains(currentMonthName, ignoreCase = true) || inc.date.contains(currentMonthYearStr, ignoreCase = true)
   }.sumOf { it.amount }
 
-  val grandTotalIncome = incomeList.sumOf { it.amount }
-  val cashCollectionTotal = incomeList.filter { it.paymentMode.equals("Cash", ignoreCase = true) }.sumOf { it.amount }
-  val onlineCollectionTotal = incomeList.filter { !it.paymentMode.equals("Cash", ignoreCase = true) }.sumOf { it.amount }
-  val totalPaidStudents = students.count { it.status == "Paid" }
+  val grandTotalIncome = pgFilteredIncomeList.sumOf { it.amount }
+  val cashCollectionTotal = pgFilteredIncomeList.filter { it.paymentMode.equals("Cash", ignoreCase = true) }.sumOf { it.amount }
+  val onlineCollectionTotal = pgFilteredIncomeList.filter { !it.paymentMode.equals("Cash", ignoreCase = true) }.sumOf { it.amount }
+  val totalPaidStudents = students.count { it.status == "Paid" && it.pgCategory.equals(pgCategoryFilter, ignoreCase = true) }
 
   // Filtered income list
-  val filteredIncome = incomeList.filter { inc ->
+  val filteredIncome = pgFilteredIncomeList.filter { inc ->
     val matchesSearch = searchQuery.isBlank() ||
       inc.studentName.contains(searchQuery, ignoreCase = true) ||
       inc.category.contains(searchQuery, ignoreCase = true) ||
@@ -16530,20 +17274,7 @@ fun AdminIncomeReportScreen(
       else -> true
     }
 
-    val matchesMethod = when (paymentMethodFilter) {
-      "Cash" -> inc.paymentMode.equals("Cash", ignoreCase = true)
-      "UPI" -> inc.paymentMode.equals("UPI", ignoreCase = true)
-      "Online" -> !inc.paymentMode.equals("Cash", ignoreCase = true)
-      else -> true
-    }
-
-    val matchesPg = when (pgCategoryFilter) {
-      "Boys PG" -> inc.pgCategory.equals("Boys PG", ignoreCase = true)
-      "Girls PG" -> inc.pgCategory.equals("Girls PG", ignoreCase = true)
-      else -> true
-    }
-
-    matchesSearch && matchesDate && matchesMethod && matchesPg
+    matchesSearch && matchesDate
   }
 
   val filteredIncomeTotal = filteredIncome.sumOf { it.amount }
@@ -16630,6 +17361,56 @@ fun AdminIncomeReportScreen(
           Spacer(modifier = Modifier.height(4.dp))
           Text("₹ ${"%,.0f".format(grandTotalIncome)}", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
           Text("All-Time Total", fontSize = 9.sp, color = Color.White.copy(alpha = 0.75f))
+        }
+      }
+    }
+
+    // Prominent Boys PG / Girls PG Toggle Selector (Filters both Cards and Detailed List)
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      val isBoysSelected = pgCategoryFilter == "Boys PG"
+      Card(
+        onClick = { pgCategoryFilter = "Boys PG" },
+        colors = CardDefaults.cardColors(
+          containerColor = if (isBoysSelected) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.weight(1f)
+      ) {
+        Box(
+          modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = "👦 BOYS PG",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (isBoysSelected) Color.White else MaterialTheme.colorScheme.onSurface
+          )
+        }
+      }
+
+      val isGirlsSelected = pgCategoryFilter == "Girls PG"
+      Card(
+        onClick = { pgCategoryFilter = "Girls PG" },
+        colors = CardDefaults.cardColors(
+          containerColor = if (isGirlsSelected) Color(0xFFC2185B) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.weight(1f)
+      ) {
+        Box(
+          modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = "👧 GIRLS PG",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (isGirlsSelected) Color.White else MaterialTheme.colorScheme.onSurface
+          )
         }
       }
     }
@@ -16765,42 +17546,6 @@ fun AdminIncomeReportScreen(
         }
       }
 
-      // Payment Method & PG Category Filter Chips
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        listOf("All", "Cash", "UPI", "Online").forEach { method ->
-          val isSel = paymentMethodFilter == method
-          FilterChip(
-            selected = isSel,
-            onClick = { paymentMethodFilter = method },
-            label = { Text(method, fontSize = 10.sp, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium) },
-            colors = FilterChipDefaults.filterChipColors(
-              selectedContainerColor = if (method == "Cash") Color(0xFFE65100) else Color(0xFF1565C0),
-              selectedLabelColor = Color.White
-            ),
-            shape = RoundedCornerShape(10.dp)
-          )
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        listOf("All", "Boys PG", "Girls PG").forEach { pg ->
-          val isSel = pgCategoryFilter == pg
-          FilterChip(
-            selected = isSel,
-            onClick = { pgCategoryFilter = pg },
-            label = { Text(if (pg == "Boys PG") "👦 Boys" else if (pg == "Girls PG") "👧 Girls" else "🏢 All", fontSize = 10.sp, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium) },
-            colors = FilterChipDefaults.filterChipColors(
-              selectedContainerColor = if (pg == "Girls PG") Color(0xFFC2185B) else Color(0xFF2E7D32),
-              selectedLabelColor = Color.White
-            ),
-            shape = RoundedCornerShape(10.dp)
-          )
-        }
-      }
     }
 
     // Filter Active Summary Header
@@ -18988,10 +19733,14 @@ fun FullScreenZoomableImageViewer(
 @Composable
 fun HelpAndEmergencySupportDialog(
   supportInfo: SupportInfo = SupportInfo(),
+  isAdmin: Boolean = false,
+  onSaveSupportPhone: ((String) -> Unit)? = null,
   onDismiss: () -> Unit,
   showToast: (String) -> Unit
 ) {
   val context = LocalContext.current
+  var isEditing by remember { mutableStateOf(false) }
+  var editedPhone by remember(supportInfo) { mutableStateOf(supportInfo.phoneNumber) }
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -19082,75 +19831,133 @@ fun HelpAndEmergencySupportDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp)
           ) {
             Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-              Box(
-                modifier = Modifier
-                  .size(36.dp)
-                  .clip(CircleShape)
-                  .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Person,
-                  contentDescription = "Contact Person",
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(20.dp)
-                )
-              }
-              Column {
-                Text(
-                  text = "Emergency Contact",
-                  fontSize = 10.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = Color.Gray
-                )
-                Text(
-                  text = supportInfo.contactName,
-                  fontSize = 15.sp,
-                  fontWeight = FontWeight.ExtraBold,
-                  color = MaterialTheme.colorScheme.onSurface
-                )
-              }
-            }
-
-            // Contact Number Field
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+              modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
-              Column {
-                Text(
-                  text = "CONTACT NUMBER",
-                  fontSize = 9.sp,
-                  fontWeight = FontWeight.ExtraBold,
-                  color = MaterialTheme.colorScheme.primary,
-                  letterSpacing = 0.5.sp
-                )
-                Text(
-                  text = supportInfo.phoneNumber,
-                  fontSize = 16.sp,
-                  fontWeight = FontWeight.Bold,
-                  fontFamily = FontFamily.Monospace,
-                  color = MaterialTheme.colorScheme.onSurface
-                )
-              }
-              Surface(
-                color = Color(0xFFE8F5E9),
-                shape = RoundedCornerShape(8.dp)
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
               ) {
-                Text(
-                  text = "Available 24/7",
-                  fontSize = 10.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = Color(0xFF2E7D32),
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                Box(
+                  modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Person,
+                    contentDescription = "Contact Person",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                  )
+                }
+                Column {
+                  Text(
+                    text = "Emergency Contact",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.Gray
+                  )
+                  Text(
+                    text = supportInfo.contactName,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                  )
+                }
+              }
+
+              if (isAdmin) {
+                IconButton(
+                  onClick = { isEditing = !isEditing },
+                  modifier = Modifier.size(32.dp)
+                ) {
+                  Icon(
+                    imageVector = if (isEditing) Icons.Rounded.Close else Icons.Rounded.Edit,
+                    contentDescription = "Edit Support Contact",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                  )
+                }
+              }
+            }
+
+            if (isEditing) {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                  value = editedPhone,
+                  onValueChange = { editedPhone = it },
+                  label = { Text("Edit Support Mobile Number", fontSize = 11.sp) },
+                  placeholder = { Text("e.g. 9381041932") },
+                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                  singleLine = true,
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.fillMaxWidth()
                 )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
+                  TextButton(onClick = { isEditing = false }) {
+                    Text("Cancel", fontSize = 11.sp)
+                  }
+                  Button(
+                    onClick = {
+                      if (editedPhone.isBlank() || editedPhone.length < 10) {
+                        showToast("Please enter a valid mobile number")
+                      } else {
+                        onSaveSupportPhone?.invoke(editedPhone)
+                        isEditing = false
+                      }
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp)
+                  ) {
+                    Text("Save", fontSize = 11.sp)
+                  }
+                }
+              }
+            } else {
+              // Contact Number Field
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                  .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Column {
+                  Text(
+                    text = "CONTACT NUMBER",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = 0.5.sp
+                  )
+                  Text(
+                    text = supportInfo.phoneNumber,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface
+                  )
+                }
+                Surface(
+                  color = Color(0xFFE8F5E9),
+                  shape = RoundedCornerShape(8.dp)
+                ) {
+                  Text(
+                    text = "Available 24/7",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF2E7D32),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                  )
+                }
               }
             }
 

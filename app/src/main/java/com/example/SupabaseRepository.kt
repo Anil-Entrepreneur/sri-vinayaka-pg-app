@@ -1,6 +1,7 @@
 package com.example
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -102,6 +103,7 @@ object SupabaseRepository {
                     )
                 )
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing Student row $i", e)
             }
         }
@@ -166,6 +168,7 @@ object SupabaseRepository {
                 Log.e(TAG, "Error syncing login credentials to users table: ${res.second}")
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error syncing login credentials to users table: ${e.message}")
         }
 
@@ -176,6 +179,7 @@ object SupabaseRepository {
         try {
             SupabaseManager.deleteRecord("users", "id", id)
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error deleting student from users table: ${e.message}")
         }
         return SupabaseManager.deleteRecord("students", "id", id)
@@ -219,6 +223,7 @@ object SupabaseRepository {
                     )
                 )
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing Room row $i", e)
             }
         }
@@ -252,6 +257,7 @@ object SupabaseRepository {
                     return Pair(false, "Room number '$cleanNumber' already exists. Please enter a different room number.")
                 }
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.w(TAG, "Notice checking existing room $cleanNumber: ${e.message}")
             }
 
@@ -311,6 +317,7 @@ object SupabaseRepository {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.w(TAG, "Notice creating beds for room $roomNumber: ${e.message}")
             lastBedErr = e.message
         }
@@ -357,6 +364,7 @@ object SupabaseRepository {
                     )
                 )
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing Complaint row $i", e)
             }
         }
@@ -424,6 +432,7 @@ object SupabaseRepository {
                     )
                 )
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing Income row $i", e)
             }
         }
@@ -452,6 +461,7 @@ object SupabaseRepository {
             }
             res
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving income record", e)
             Pair(false, e.message ?: "Unknown error")
         }
@@ -505,6 +515,7 @@ object SupabaseRepository {
                     )
                 )
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing AdminUser row $i", e)
             }
         }
@@ -555,6 +566,7 @@ object SupabaseRepository {
                     )
                 )
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing Announcement row $i", e)
             }
         }
@@ -637,6 +649,7 @@ object SupabaseRepository {
                     )
                 )
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing KitchenStock row $i", e)
             }
         }
@@ -685,6 +698,7 @@ object SupabaseRepository {
             }
             list
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             emptyList()
         }
     }
@@ -740,6 +754,7 @@ object SupabaseRepository {
                     )
                 )
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing Expense row $i", e)
             }
         }
@@ -820,6 +835,7 @@ object SupabaseRepository {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Exception deleting image from storage: ${e.message}")
             return@withContext false
         }
@@ -857,6 +873,7 @@ object SupabaseRepository {
             }
             list
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error fetching gallery photos", e)
             emptyList()
         }
@@ -874,6 +891,7 @@ object SupabaseRepository {
             val res = SupabaseManager.insertRecord("gallery", json)
             res != null
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving gallery photo", e)
             false
         }
@@ -922,6 +940,7 @@ object SupabaseRepository {
             var usersArray = try {
                 SupabaseManager.getTable("users", "phone=eq.$cleanPhone")
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 JSONArray()
             }
 
@@ -929,6 +948,7 @@ object SupabaseRepository {
                 usersArray = try {
                     SupabaseManager.getTable("users", "mobile_number=eq.$cleanPhone")
                 } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                     JSONArray()
                 }
             }
@@ -992,6 +1012,7 @@ object SupabaseRepository {
                 val byPhone = SupabaseManager.getTable("admin_users", "phone=ilike.%$cleanPhone%")
                 if (byPhone.length() > 0) byPhone else SupabaseManager.getTable("admin_users", "email=ilike.%$phoneInput%")
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 JSONArray()
             }
 
@@ -1031,6 +1052,7 @@ object SupabaseRepository {
             val studentArray = try {
                 SupabaseManager.getTable("students", "phone=ilike.%$cleanPhone%")
             } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 JSONArray()
             }
 
@@ -1076,6 +1098,7 @@ object SupabaseRepository {
                 errorType = LoginResult.ErrorType.NO_INTERNET
             )
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Supabase request exception", e)
         }
 
@@ -1122,6 +1145,7 @@ object SupabaseRepository {
                 PaymentSettings()
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error fetching payment_settings", e)
             PaymentSettings()
         }
@@ -1145,6 +1169,7 @@ object SupabaseRepository {
             val updated = SupabaseManager.updateRecord("payment_settings", "id", settings.id, json)
             if (!updated) SupabaseManager.insertRecord("payment_settings", json) != null else true
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving payment settings", e)
             false
         }
@@ -1229,6 +1254,7 @@ object SupabaseRepository {
                 Pair("", r2Err)
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error in uploadImageToCloudflareR2", e)
             Pair("", e.message ?: "Failed to upload image to Cloudflare R2")
         }
@@ -1268,6 +1294,7 @@ object SupabaseRepository {
                 imagePath
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error getting signed R2 view URL", e)
             imagePath
         }
@@ -1310,6 +1337,7 @@ object SupabaseRepository {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error generating signed URL for $bucket/$cleanPath", e)
         }
         return@withContext "${SupabaseConfig.storageUrl}/object/public/$bucket/$cleanPath"
@@ -1346,6 +1374,7 @@ object SupabaseRepository {
                 Pair("", err)
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error uploading payment screenshot to Cloudinary", e)
             Pair("", e.message ?: "Failed to upload payment screenshot")
         }
@@ -1366,13 +1395,26 @@ object SupabaseRepository {
             val list = mutableListOf<PaymentVerification>()
             for (i in 0 until jsonArray.length()) {
                 val obj = jsonArray.getJSONObject(i)
+                val method = obj.optStringSafe("payment_method", obj.optStringSafe("paymentMethod", obj.optStringSafe("payment_mode", "UPI")))
+                if (method.equals("PhonePe Gateway", ignoreCase = true) || method.contains("PhonePe", ignoreCase = true)) {
+                    val id = obj.optStringSafe("id")
+                    if (id.isNotBlank()) {
+                        try {
+                            SupabaseManager.deleteRecord("payment_verifications", "id", id)
+                        } catch (e: Exception) {
+                            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                            // ignore
+                        }
+                    }
+                    continue
+                }
                 list.add(
                     PaymentVerification(
                         id = obj.optStringSafe("id", "PV${100 + i}"),
                         studentId = obj.optStringSafe("student_id", obj.optStringSafe("studentId")),
                         studentName = obj.optStringSafe("student_name", obj.optStringSafe("studentName", "Student")),
                         studentMobile = obj.optStringSafe("student_mobile", obj.optStringSafe("studentMobile")),
-                        roomNo = obj.optStringSafe("room_no", obj.optStringSafe("roomNo", "102")),
+                        roomNo = obj.optStringSafe("room_number", obj.optStringSafe("room_no", obj.optStringSafe("roomNo", "102"))),
                         bedNo = obj.optStringSafe("bed_no", obj.optStringSafe("bedNo", "Bed 1")),
                         pgCategory = obj.optStringSafe("pg_category", obj.optStringSafe("pgCategory", "Boys PG")),
                         month = obj.optStringSafe("month", obj.optStringSafe("payment_month", java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date()))),
@@ -1380,7 +1422,7 @@ object SupabaseRepository {
                         utrNumber = obj.optStringSafe("utr_number", obj.optStringSafe("utrNumber")),
                         screenshotUrl = obj.optStringSafe("screenshot_url", obj.optStringSafe("screenshotUrl")),
                         remarks = obj.optStringSafe("remarks"),
-                        paymentMethod = obj.optStringSafe("payment_method", obj.optStringSafe("paymentMethod", obj.optStringSafe("payment_mode", "UPI"))),
+                        paymentMethod = method,
                         status = obj.optStringSafe("status", "Pending Verification"),
                         uploadDate = obj.optStringSafe("upload_date", obj.optStringSafe("uploadDate", obj.optStringSafe("submitted_date"))),
                         rejectionReason = obj.optStringSafe("rejection_reason", obj.optStringSafe("rejectionReason")),
@@ -1394,6 +1436,7 @@ object SupabaseRepository {
             }
             list
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error fetching payment_verifications", e)
             emptyList()
         }
@@ -1435,6 +1478,7 @@ object SupabaseRepository {
             }
             res
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving payment_verification", e)
             Pair(false, e.message ?: "Unknown error")
         }
@@ -1469,6 +1513,7 @@ object SupabaseRepository {
             }
             list
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error fetching payment_history", e)
             emptyList()
         }
@@ -1506,6 +1551,7 @@ object SupabaseRepository {
             }
             res
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving payment_history", e)
             Pair(false, e.message ?: "Unknown error")
         }
@@ -1564,6 +1610,7 @@ object SupabaseRepository {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error invoking create-phonepe-payment Edge Function", e)
         }
 
@@ -1638,6 +1685,7 @@ object SupabaseRepository {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error invoking verify-phonepe-payment Edge Function", e)
         }
 
@@ -1659,6 +1707,26 @@ object SupabaseRepository {
         return SupabaseManager.deleteRecord("payment_verifications", "id", id)
     }
 
+    suspend fun deleteIncomeRecord(id: String): Boolean {
+        return try {
+            SupabaseManager.deleteRecord("income", "id", id)
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error deleting income record", e)
+            false
+        }
+    }
+
+    suspend fun deletePaymentHistory(id: String): Boolean {
+        return try {
+            SupabaseManager.deleteRecord("payment_history", "id", id)
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error deleting payment history", e)
+            false
+        }
+    }
+
     suspend fun checkDuplicateUtr(utr: String): Boolean {
         if (utr.isBlank()) return false
         return try {
@@ -1669,6 +1737,7 @@ object SupabaseRepository {
             if (queryIncome.length() > 0) return true
             false
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error checking duplicate UTR", e)
             false
         }
@@ -1696,6 +1765,7 @@ object SupabaseRepository {
             }
             list
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error fetching notifications", e)
             emptyList()
         }
@@ -1717,6 +1787,7 @@ object SupabaseRepository {
             }
             res
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving notification", e)
             Pair(false, e.message ?: "Unknown error")
         }
@@ -1728,6 +1799,7 @@ object SupabaseRepository {
         return try {
             SupabaseManager.getTable("food_menu")
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error fetching food_menu", e)
             JSONArray()
         }
@@ -1744,6 +1816,7 @@ object SupabaseRepository {
             }
             SupabaseManager.upsertRecord("food_menu", "id", id, json).first
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving food menu item", e)
             false
         }
@@ -1754,6 +1827,7 @@ object SupabaseRepository {
             val array = SupabaseManager.getTable("pg_information")
             if (array.length() > 0) array.getJSONObject(0) else null
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error fetching pg_information", e)
             null
         }
@@ -1765,7 +1839,72 @@ object SupabaseRepository {
             val updated = SupabaseManager.updateRecord("pg_information", "id", id, info)
             if (!updated) SupabaseManager.insertRecord("pg_information", info) != null else true
         } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving pg_information", e)
+            false
+        }
+    }
+
+    suspend fun fetchStudentMessages(studentId: String): List<StudentMessage> {
+        return try {
+            val jsonArray = SupabaseManager.getTable("student_messages", "student_id=eq.$studentId")
+            val list = mutableListOf<StudentMessage>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    StudentMessage(
+                        id = obj.optStringSafe("id", "MSG_$i"),
+                        studentId = obj.optStringSafe("student_id", obj.optStringSafe("studentId")),
+                        studentName = obj.optStringSafe("student_name", obj.optStringSafe("studentName")),
+                        message = obj.optStringSafe("message"),
+                        senderName = obj.optStringSafe("sender_name", obj.optStringSafe("senderName", "Admin")),
+                        dateTime = obj.optStringSafe("date_time", obj.optStringSafe("dateTime", "Recently")),
+                        isRead = obj.optBooleanSafe("is_read", obj.optBooleanSafe("isRead", false))
+                    )
+                )
+            }
+            list
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error fetching student_messages", e)
+            emptyList()
+        }
+    }
+
+    suspend fun saveStudentMessage(msg: StudentMessage): Boolean {
+        return try {
+            val json = JSONObject().apply {
+                put("id", msg.id)
+                put("student_id", msg.studentId)
+                put("student_name", msg.studentName)
+                put("message", msg.message)
+                put("sender_name", msg.senderName)
+                put("date_time", msg.dateTime.ifBlank { "Just Now" })
+                put("is_read", msg.isRead)
+            }
+            val res = SupabaseManager.upsertRecord("student_messages", "id", msg.id, json)
+            res.first
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error saving student_message", e)
+            false
+        }
+    }
+
+    suspend fun deleteStudentMessage(id: String): Boolean {
+        return try {
+            SupabaseManager.deleteRecord("student_messages", "id", id)
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            false
+        }
+    }
+
+    suspend fun markMessageRead(id: String): Boolean {
+        return try {
+            val json = JSONObject().put("is_read", true)
+            SupabaseManager.updateRecord("student_messages", "id", id, json)
+        } catch (e: Exception) {
             false
         }
     }
