@@ -405,11 +405,11 @@ data class IncomeRecord(
 data class PaymentSettings(
   val id: String = "PS001",
   val hostelName: String = "SRI VINAYAKA PG",
-  val upiId: String = "9381041932@ybl",
-  val receiverName: String = "SRI VINAYAKA PG",
+  val upiId: String = "9381041932-2@ybl",
+  val receiverName: String = "ANIL KUMAR",
   val qrCodeUrl: String = "",
-  val phoneNumber: String = "9381041932",
-  val supportPhone: String = "9381041932",
+  val phoneNumber: String = "7702882380",
+  val supportPhone: String = "7702882380",
   val bankName: String = "State Bank of India",
   val accountNumber: String = "39810419320",
   val ifsc: String = "SBIN0020184",
@@ -500,21 +500,19 @@ fun MainGateway(
   var toastMessage by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
 
-  // App Update System Check
-  val appVersion = "1.5.0"
+  // App Update System Check using actual package version code & name
+  val currentVersionCode = BuildConfig.VERSION_CODE
+  val currentVersionName = BuildConfig.VERSION_NAME
   var remoteUpdateConfig by remember { mutableStateOf<AppUpdateConfig?>(null) }
   var showUpdateDialog by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
     withContext(Dispatchers.IO) {
       val cfg = AppUpdateManager.checkRemoteUpdateConfig()
-      if (cfg != null) {
-        if (AppUpdateManager.isOlderVersion(appVersion, cfg.latestVersion) ||
-            AppUpdateManager.isOlderVersion(appVersion, cfg.minimumVersion)) {
-          withContext(Dispatchers.Main) {
-            remoteUpdateConfig = cfg
-            showUpdateDialog = true
-          }
+      if (cfg != null && AppUpdateManager.shouldPromptUpdate(cfg, currentVersionCode)) {
+        withContext(Dispatchers.Main) {
+          remoteUpdateConfig = cfg
+          showUpdateDialog = true
         }
       }
     }
@@ -522,7 +520,8 @@ fun MainGateway(
 
   if (showUpdateDialog && remoteUpdateConfig != null) {
     AppUpdateDialog(
-      currentVersion = appVersion,
+      currentVersion = currentVersionName,
+      currentVersionCode = currentVersionCode,
       updateConfig = remoteUpdateConfig!!,
       onDismiss = { showUpdateDialog = false }
     )
@@ -729,6 +728,12 @@ fun MainGateway(
 
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
               paymentSettings = remotePaymentSettings
+              if (remotePaymentSettings.supportPhone.isNotBlank()) {
+                supportInfo = supportInfo.copy(
+                  phoneNumber = remotePaymentSettings.supportPhone,
+                  whatsappNumber = remotePaymentSettings.supportPhone
+                )
+              }
 
               if (remoteVerifications.isNotEmpty()) {
                 remoteVerifications.forEach { remote ->
@@ -955,7 +960,15 @@ fun MainGateway(
           foodConsumptionList = foodConsumptionList,
           adminUsers = adminUsersList,
           wifiInfo = wifiInfo,
-          onUpdatePaymentSettings = { paymentSettings = it },
+          onUpdatePaymentSettings = {
+            paymentSettings = it
+            if (it.supportPhone.isNotBlank()) {
+              supportInfo = supportInfo.copy(
+                phoneNumber = it.supportPhone,
+                whatsappNumber = it.supportPhone
+              )
+            }
+          },
           onUpdateWifi = { newWifi ->
             wifiInfo = newWifi
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -9251,10 +9264,16 @@ fun AdminPaymentManagementScreen(
         paymentSettings = paymentSettings,
         onSave = { updatedSettings ->
           scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            SupabaseRepository.savePaymentSettings(updatedSettings)
+            val success = SupabaseRepository.savePaymentSettings(updatedSettings)
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+              if (success) {
+                showToast("✅ UPI & Help/Support settings saved to database!")
+              } else {
+                showToast("⚠️ Could not update database: check internet connection")
+              }
+            }
           }
           onUpdatePaymentSettings(updatedSettings)
-          showToast("UPI Payment Settings updated & synced with all students!")
         }
       )
     } else {
@@ -9788,16 +9807,16 @@ fun HostelFeesPanel(
             Box(
               modifier = Modifier
                 .fillMaxWidth()
-                .height(280.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .height(460.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black)
             ) {
-              AsyncImage(
-                model = latestVerification.screenshotUrl,
-                contentDescription = "Full Payment Screenshot",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit
+              ZoomableImage(
+                url = latestVerification.screenshotUrl,
+                modifier = Modifier.fillMaxSize()
               )
             }
+            Text("💡 Pinch to zoom • Double-tap to enlarge", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Medium)
             Text("UTR Number: ${latestVerification.utrNumber.ifBlank { "N/A" }}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             Text("Uploaded: ${latestVerification.uploadDate}", fontSize = 11.sp, color = Color.Gray)
             Text("Status: ${latestVerification.status}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isPaid) Color(0xFF2E7D32) else Color(0xFFE65100))
@@ -10802,10 +10821,10 @@ fun UploadPaymentProofDialog(
         Box(
           modifier = Modifier
             .fillMaxWidth()
-            .height(140.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(280.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(0.3f), RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(0.3f), RoundedCornerShape(14.dp))
             .clickable { launcher.launch("image/*") },
           contentAlignment = Alignment.Center
         ) {
@@ -10815,7 +10834,7 @@ fun UploadPaymentProofDialog(
                 model = screenshotUrl,
                 contentDescription = "Payment Proof",
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
+                contentScale = ContentScale.Fit
               )
               Surface(
                 modifier = Modifier
@@ -11046,10 +11065,10 @@ fun AdminUpiSettingsPanel(
           TextButton(
             onClick = {
               hostelName = "SRI VINAYAKA PG"
-              upiId = "9381041932@ybl"
-              receiverName = "SRI VINAYAKA PG"
-              phoneNumber = "9381041932"
-              supportPhone = "9381041932"
+              upiId = "9381041932-2@ybl"
+              receiverName = "ANIL KUMAR"
+              phoneNumber = "7702882380"
+              supportPhone = "7702882380"
               bankName = "State Bank of India"
               accountNumber = "39810419320"
               ifsc = "SBIN0020184"
@@ -12010,9 +12029,9 @@ fun AdminPaymentVerificationScreen(
           Box(
             modifier = Modifier
               .fillMaxWidth()
-              .height(280.dp)
+              .height(480.dp)
               .clip(RoundedCornerShape(14.dp))
-              .background(Color(0xFFF1F5F9)),
+              .background(Color(0xFF0F172A)),
             contentAlignment = Alignment.Center
           ) {
             val isExpired = try {
@@ -12042,6 +12061,7 @@ fun AdminPaymentVerificationScreen(
               }
             }
           }
+          Text("💡 Pinch to zoom • Double-tap to enlarge screenshot", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Medium)
 
           Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),

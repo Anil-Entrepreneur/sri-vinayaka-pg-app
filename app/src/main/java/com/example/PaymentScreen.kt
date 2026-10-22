@@ -266,16 +266,16 @@ fun PaymentScreen(
             Box(
               modifier = Modifier
                 .fillMaxWidth()
-                .height(280.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .height(460.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black)
             ) {
-              AsyncImage(
-                model = latestVerification.screenshotUrl,
-                contentDescription = "Full Payment Screenshot",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit
+              ZoomableImage(
+                url = latestVerification.screenshotUrl,
+                modifier = Modifier.fillMaxSize()
               )
             }
+            Text("💡 Pinch to zoom • Double-tap to enlarge", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Medium)
             Text("UTR Number: ${latestVerification.utrNumber.ifBlank { "N/A" }}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             Text("Uploaded: ${latestVerification.uploadDate}", fontSize = 11.sp, color = Color.Gray)
             Text("Status: ${latestVerification.status}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isPaid) Color(0xFF2E7D32) else Color(0xFFE65100))
@@ -800,9 +800,10 @@ fun PaymentScreen(
           ) {
             Box(
               modifier = Modifier
-                .size(70.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(96.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                 .clickable { if (latestVerification.screenshotUrl.isNotBlank()) showFullScreenshotDialog = true },
               contentAlignment = Alignment.Center
             ) {
@@ -813,8 +814,23 @@ fun PaymentScreen(
                   modifier = Modifier.fillMaxSize(),
                   contentScale = ContentScale.Crop
                 )
+                Surface(
+                  modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp),
+                  shape = RoundedCornerShape(6.dp),
+                  color = Color.Black.copy(alpha = 0.65f)
+                ) {
+                  Text(
+                    text = "🔍 Zoom",
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                  )
+                }
               } else {
-                Text(if (latestVerification.paymentMethod == "Cash") "💵" else "💳", fontSize = 28.sp)
+                Text(if (latestVerification.paymentMethod == "Cash") "💵" else "💳", fontSize = 32.sp)
               }
             }
 

@@ -40,17 +40,37 @@ import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateConfig(
-    val latestVersion: String,
-    val minimumVersion: String,
-    val updateRequired: Boolean,
-    val downloadUrl: String,
-    val releaseNotes: String
+    val latestVersionCode: Int,
+    val minimumSupportedVersionCode: Int,
+    val versionName: String,
+    val apkUrl: String,
+    val releaseNotes: String,
+    val isMandatory: Boolean = false,
+    val latestVersion: String = versionName,
+    val minimumVersion: String = versionName,
+    val updateRequired: Boolean = isMandatory,
+    val downloadUrl: String = apkUrl
 )
 
 object AppUpdateManager {
 
-    private const val CONFIG_URL = "https://cedclsdnppmfrvhszxll.supabase.co/storage/v1/object/public/updates/version.json"
+    private const val GITHUB_VERSION_URL = "https://raw.githubusercontent.com/anilkumargosala123/srivinayakapg/main/version.json"
+    private const val SUPABASE_VERSION_URL = "https://cedclsdnppmfrvhszxll.supabase.co/storage/v1/object/public/updates/version.json"
     private const val FALLBACK_APK_URL = "https://cedclsdnppmfrvhszxll.supabase.co/storage/v1/object/public/updates/SriVinayakaPG.apk"
+
+    /**
+     * Checks if installed version code is older than target latest version code.
+     */
+    fun shouldPromptUpdate(config: AppUpdateConfig, currentVersionCode: Int = BuildConfig.VERSION_CODE): Boolean {
+        return currentVersionCode < config.latestVersionCode
+    }
+
+    /**
+     * Checks if the update is strictly mandatory based on minimumSupportedVersionCode.
+     */
+    fun isMandatoryUpdate(config: AppUpdateConfig, currentVersionCode: Int = BuildConfig.VERSION_CODE): Boolean {
+        return currentVersionCode < config.minimumSupportedVersionCode
+    }
 
     /**
      * Parse semver string e.g. "1.5.0" into numeric list [1, 5, 0]
@@ -80,52 +100,55 @@ object AppUpdateManager {
 
     /**
      * Checks remote server for version update config JSON.
+     * Tries GitHub releases manifest first, then falls back to Supabase Storage.
      */
     suspend fun checkRemoteUpdateConfig(): AppUpdateConfig? = withContext(Dispatchers.IO) {
-        return@withContext try {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(8, TimeUnit.SECONDS)
-                .build()
+        val endpoints = listOf(GITHUB_VERSION_URL, SUPABASE_VERSION_URL)
+        val client = OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
 
-            val request = Request.Builder()
-                .url(CONFIG_URL)
-                .get()
-                .build()
+        for (endpoint in endpoints) {
+            try {
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .get()
+                    .build()
 
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful) {
-                val bodyStr = response.body?.string().orEmpty()
-                if (bodyStr.isNotBlank()) {
-                    val json = JSONObject(bodyStr)
-                    return@withContext AppUpdateConfig(
-                        latestVersion = json.optString("latestVersion", "1.5.0"),
-                        minimumVersion = json.optString("minimumVersion", "1.0.0"),
-                        updateRequired = json.optBoolean("updateRequired", true),
-                        downloadUrl = json.optString("downloadUrl", FALLBACK_APK_URL),
-                        releaseNotes = json.optString("releaseNotes", "Bug fixes, performance improvements & new features.")
-                    )
+                val response = client.newCall(request).execute()
+                if (response.isSuccessful) {
+                    val bodyStr = response.body?.string().orEmpty()
+                    if (bodyStr.isNotBlank()) {
+                        val json = JSONObject(bodyStr)
+                        val latestCode = json.optInt("latestVersionCode", json.optInt("latest_version_code", 0))
+                        val minCode = json.optInt("minimumSupportedVersionCode", json.optInt("minimum_supported_version_code", 1))
+                        val vName = json.optString("versionName", json.optString("latestVersion", "1.7"))
+                        val apk = json.optString("apkUrl", json.optString("downloadUrl", FALLBACK_APK_URL))
+                        val notes = json.optString("releaseNotes", "Bug fixes, performance improvements & new features.")
+                        val curCode = BuildConfig.VERSION_CODE
+                        val mandatory = curCode < minCode
+
+                        return@withContext AppUpdateConfig(
+                            latestVersionCode = if (latestCode > 0) latestCode else 8,
+                            minimumSupportedVersionCode = minCode,
+                            versionName = vName,
+                            apkUrl = apk,
+                            releaseNotes = notes,
+                            isMandatory = mandatory,
+                            latestVersion = vName,
+                            minimumVersion = vName,
+                            updateRequired = mandatory || (curCode < latestCode),
+                            downloadUrl = apk
+                        )
+                    }
                 }
+            } catch (e: Exception) {
+                // Try next endpoint
             }
-            // Return default Remote Config if endpoint not reachable
-            AppUpdateConfig(
-                latestVersion = "1.5.0",
-                minimumVersion = "1.0.0",
-                updateRequired = false,
-                downloadUrl = FALLBACK_APK_URL,
-                releaseNotes = "Automatic update system, PDF receipts, partial payment fixes & live QR settings."
-            )
-        } catch (e: Exception) {
-            e.printStackTrace()
-            // Graceful fallback config
-            AppUpdateConfig(
-                latestVersion = "1.5.0",
-                minimumVersion = "1.0.0",
-                updateRequired = false,
-                downloadUrl = FALLBACK_APK_URL,
-                releaseNotes = "Performance improvements and new updates available."
-            )
         }
+        // Graceful offline fallback
+        null
     }
 
     /**
@@ -237,7 +260,8 @@ object AppUpdateManager {
 
 @Composable
 fun AppUpdateDialog(
-    currentVersion: String,
+    currentVersion: String = BuildConfig.VERSION_NAME,
+    currentVersionCode: Int = BuildConfig.VERSION_CODE,
     updateConfig: AppUpdateConfig,
     onDismiss: () -> Unit
 ) {
@@ -248,9 +272,7 @@ fun AppUpdateDialog(
     var downloadProgress by remember { mutableStateOf(0) }
     var downloadError by remember { mutableStateOf<String?>(null) }
 
-    val isMandatory = updateConfig.updateRequired &&
-            (AppUpdateManager.isOlderVersion(currentVersion, updateConfig.minimumVersion) ||
-                    AppUpdateManager.isOlderVersion(currentVersion, updateConfig.latestVersion))
+    val isMandatory = updateConfig.isMandatory || currentVersionCode < updateConfig.minimumSupportedVersionCode
 
     Dialog(
         onDismissRequest = { if (!isMandatory && !isDownloading) onDismiss() },
@@ -276,7 +298,7 @@ fun AppUpdateDialog(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(if (isMandatory) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     androidx.compose.foundation.Image(
@@ -292,12 +314,12 @@ fun AppUpdateDialog(
                     text = if (isMandatory) "UPDATE REQUIRED" else "UPDATE AVAILABLE",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (isMandatory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                 )
 
                 Text(
                     text = if (isMandatory)
-                        "A critical new version of Sri Vinayaka PG is required to continue."
+                        "A new version of this app is required to continue."
                     else
                         "A new version of Sri Vinayaka PG is available with new features!",
                     fontSize = 13.sp,
@@ -316,7 +338,7 @@ fun AppUpdateDialog(
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = "Current: v$currentVersion",
+                            text = "Installed: v$currentVersion",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -330,7 +352,7 @@ fun AppUpdateDialog(
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = "New: v${updateConfig.latestVersion}",
+                            text = "New: v${updateConfig.versionName}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -395,14 +417,15 @@ fun AppUpdateDialog(
                             isDownloading = true
                             downloadError = null
                             coroutineScope.launch(Dispatchers.Main) {
-                                val file = AppUpdateManager.downloadApk(context, updateConfig.downloadUrl) { progress ->
+                                val apkDownloadUrl = updateConfig.apkUrl.ifBlank { updateConfig.downloadUrl }
+                                val file = AppUpdateManager.downloadApk(context, apkDownloadUrl) { progress ->
                                     downloadProgress = progress
                                 }
                                 isDownloading = false
                                 if (file != null && file.exists()) {
                                     AppUpdateManager.installApk(context, file)
                                 } else {
-                                    downloadError = "Download failed. Please check network and retry."
+                                    downloadError = "Download failed. Please check internet connection and tap to retry."
                                 }
                             }
                         },
@@ -411,7 +434,7 @@ fun AppUpdateDialog(
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Update Now", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(if (downloadError != null) "Retry Download" else "Update Now", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
 
                     if (!isMandatory) {

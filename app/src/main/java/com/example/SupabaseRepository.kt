@@ -1128,18 +1128,20 @@ object SupabaseRepository {
             val jsonArray = SupabaseManager.getTable("payment_settings")
             if (jsonArray.length() > 0) {
                 val obj = jsonArray.getJSONObject(0)
+                val helpSupport = obj.optStringSafe("help_support_phone", obj.optStringSafe("support_phone", obj.optStringSafe("supportPhone", "7702882380")))
+                val phone = obj.optStringSafe("phone_number", obj.optStringSafe("phoneNumber", helpSupport))
                 PaymentSettings(
                     id = obj.optStringSafe("id", "PS001"),
                     hostelName = obj.optStringSafe("hostel_name", obj.optStringSafe("hostelName", "SRI VINAYAKA PG")),
-                    upiId = obj.optStringSafe("upi_id", obj.optStringSafe("upiId", "9381041932@ybl")),
-                    receiverName = obj.optStringSafe("receiver_name", obj.optStringSafe("receiverName", "SRI VINAYAKA PG")),
+                    upiId = obj.optStringSafe("upi_id", obj.optStringSafe("upiId", "9381041932-2@ybl")),
+                    receiverName = obj.optStringSafe("receiver_name", obj.optStringSafe("receiverName", "ANIL KUMAR")),
                     qrCodeUrl = obj.optStringSafe("qr_code_url", obj.optStringSafe("qrCodeUrl", "")),
-                    phoneNumber = obj.optStringSafe("phone_number", obj.optStringSafe("phoneNumber", "9381041932")),
-                    supportPhone = obj.optStringSafe("support_phone", obj.optStringSafe("supportPhone", "9381041932")),
+                    phoneNumber = phone,
+                    supportPhone = helpSupport,
                     bankName = obj.optStringSafe("bank_name", obj.optStringSafe("bankName", "State Bank of India")),
                     accountNumber = obj.optStringSafe("account_number", obj.optStringSafe("accountNumber", "39810419320")),
                     ifsc = obj.optStringSafe("ifsc", "SBIN0020184"),
-                    status = obj.optStringSafe("status", "Active")
+                    status = "Active"
                 )
             } else {
                 PaymentSettings()
@@ -1154,19 +1156,18 @@ object SupabaseRepository {
     suspend fun savePaymentSettings(settings: PaymentSettings): Boolean {
         return try {
             val json = JSONObject().apply {
-                put("id", settings.id)
+                put("id", settings.id.ifBlank { "PS001" })
                 put("hostel_name", settings.hostelName)
                 put("upi_id", settings.upiId)
                 put("receiver_name", settings.receiverName)
                 put("qr_code_url", settings.qrCodeUrl)
-                put("phone_number", settings.phoneNumber)
-                put("support_phone", settings.supportPhone)
                 put("bank_name", settings.bankName)
                 put("account_number", settings.accountNumber)
                 put("ifsc", settings.ifsc)
-                put("status", settings.status)
+                put("help_support_phone", settings.supportPhone.ifBlank { settings.phoneNumber })
             }
-            val updated = SupabaseManager.updateRecord("payment_settings", "id", settings.id, json)
+            val targetId = settings.id.ifBlank { "PS001" }
+            val updated = SupabaseManager.updateRecord("payment_settings", "id", targetId, json)
             if (!updated) SupabaseManager.insertRecord("payment_settings", json) != null else true
         } catch (e: Exception) {
             if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e

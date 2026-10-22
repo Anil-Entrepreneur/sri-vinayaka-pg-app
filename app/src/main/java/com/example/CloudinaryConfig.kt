@@ -224,12 +224,12 @@ object CloudinaryConfig {
             val bytes = imgRes.bytes
             val mimeType = imgRes.mimeType
 
-            val maxSizeBytes = 10 * 1024 * 1024 // 10 MB limit
+            val maxSizeBytes = 30 * 1024 * 1024 // 30 MB limit
             if (bytes.size > maxSizeBytes) {
                 val sizeMb = String.format(java.util.Locale.US, "%.2f", bytes.size / (1024.0 * 1024.0))
                 return@withContext SupabaseRepository.StorageUploadResult(
                     success = false,
-                    errorMessage = "Image size ($sizeMb MB) exceeds the 10MB limit."
+                    errorMessage = "Image size ($sizeMb MB) exceeds the 30MB limit."
                 )
             }
 
@@ -390,12 +390,12 @@ object CloudinaryConfig {
             val bytes = imgRes.bytes
             val mimeType = imgRes.mimeType
 
-            val maxSizeBytes = 10 * 1024 * 1024 // 10 MB limit
+            val maxSizeBytes = 30 * 1024 * 1024 // 30 MB limit
             if (bytes.size > maxSizeBytes) {
                 val sizeMb = String.format(java.util.Locale.US, "%.2f", bytes.size / (1024.0 * 1024.0))
                 return@withContext SupabaseRepository.StorageUploadResult(
                     success = false,
-                    errorMessage = "Image size ($sizeMb MB) exceeds the 10MB limit."
+                    errorMessage = "Image size ($sizeMb MB) exceeds the 30MB limit."
                 )
             }
 
