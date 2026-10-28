@@ -1748,18 +1748,27 @@ object SupabaseRepository {
     // 13. NOTIFICATIONS
     // ==========================================================
     suspend fun fetchNotifications(): List<StudentNotification> {
+        return fetchNotificationsForStudent("")
+    }
+
+    suspend fun fetchNotificationsForStudent(studentId: String): List<StudentNotification> {
         return try {
-            val jsonArray = SupabaseManager.getTable("notifications")
+            val query = if (studentId.isNotBlank()) {
+                "or=(student_id.eq.$studentId,student_id.is.null)&order=created_at.desc"
+            } else {
+                "order=created_at.desc"
+            }
+            val jsonArray = SupabaseManager.getTable("notifications", query)
             val list = mutableListOf<StudentNotification>()
             for (i in 0 until jsonArray.length()) {
                 val obj = jsonArray.getJSONObject(i)
                 list.add(
                     StudentNotification(
                         id = obj.optStringSafe("id", "N${i + 1}"),
-                        category = obj.optStringSafe("category", "General"),
+                        category = obj.optStringSafe("type", obj.optStringSafe("category", "General")),
                         title = obj.optStringSafe("title", "Notification"),
                         message = obj.optStringSafe("message"),
-                        dateTime = obj.optStringSafe("date_time", obj.optStringSafe("dateTime", "Just Now")),
+                        dateTime = obj.optStringSafe("created_at", obj.optStringSafe("dateTime", "Just Now")),
                         isRead = obj.optBooleanSafe("is_read", obj.optBooleanSafe("isRead", false))
                     )
                 )
@@ -1772,15 +1781,49 @@ object SupabaseRepository {
         }
     }
 
+    suspend fun markNotificationAsRead(id: String): Boolean {
+        return try {
+            val json = JSONObject().apply { put("is_read", true) }
+            SupabaseManager.updateRecord("notifications", "id", id, json)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error marking notification as read: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun markAllNotificationsAsRead(studentId: String): Boolean {
+        return try {
+            val filterCol = if (studentId.isNotBlank()) "student_id" else "is_read"
+            val filterVal = if (studentId.isNotBlank()) studentId else "false"
+            val json = JSONObject().apply { put("is_read", true) }
+            SupabaseManager.updateRecord("notifications", filterCol, filterVal, json)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error marking all notifications as read: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun deleteNotification(id: String): Boolean {
+        return try {
+            SupabaseManager.deleteRecord("notifications", "id", id)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error deleting notification from Supabase: ${e.message}")
+            false
+        }
+    }
+
     suspend fun saveNotification(notif: StudentNotification, studentId: String = ""): Pair<Boolean, String> {
         return try {
+            val safeTitle = notif.title.trim().ifBlank { notif.category.ifBlank { "Notification" } }
+            val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).format(java.util.Date())
             val json = JSONObject().apply {
                 put("id", notif.id)
                 if (studentId.isNotBlank()) put("student_id", studentId) else put("student_id", JSONObject.NULL)
-                put("title", notif.title)
+                put("title", safeTitle)
                 put("message", notif.message)
                 put("type", notif.category.ifBlank { "General" })
                 put("is_read", notif.isRead)
+                put("created_at", nowIso)
             }
             val res = SupabaseManager.upsertRecord("notifications", "id", notif.id, json)
             if (!res.first) {

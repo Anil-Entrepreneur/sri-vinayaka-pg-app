@@ -132,6 +132,13 @@ object SupabaseManager {
 
     private fun doInsert(tableName: String, jsonObject: JSONObject): JSONObject? {
         val currentJson = JSONObject(jsonObject.toString())
+
+        // Safety guard: Ensure notifications table always has non-empty title satisfying PostgreSQL NOT NULL constraint
+        if (tableName == "notifications" && currentJson.optString("title").isBlank()) {
+            val fallbackTitle = currentJson.optString("type").ifBlank { "Notification" }
+            currentJson.put("title", fallbackTitle)
+        }
+
         val idVal = currentJson.optString("id").ifBlank { currentJson.optString("number") }
         val idCol = if (currentJson.optString("id").isNotBlank()) "id" else if (currentJson.optString("number").isNotBlank()) "number" else null
 
@@ -176,7 +183,11 @@ object SupabaseManager {
                     }
                 }
 
-                Log.e(TAG, "Error inserting into $tableName: HTTP $statusCode $bodyStr")
+                if (bodyStr.contains("PGRST205") || bodyStr.contains("42703")) {
+                    Log.w(TAG, "Notice: table or column in $tableName not found in schema cache (PGRST205)")
+                } else {
+                    Log.e(TAG, "Error inserting into $tableName: HTTP $statusCode $bodyStr")
+                }
                 return null
             }
         } catch (e: Exception) {
@@ -216,12 +227,7 @@ object SupabaseManager {
     suspend fun updateRecord(tableName: String, filterColumn: String, filterValue: String, jsonObject: JSONObject): Boolean = withContext(Dispatchers.IO) {
         val snakeColumn = filterColumn.replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase()
         val snakeJson = jsonObject.toSnakeCaseKeys()
-        val success = doUpdate(tableName, snakeColumn, filterValue, snakeJson)
-        if (success) return@withContext true
-
-        // Fallback: If update failed (e.g. record does not exist yet), try inserting
-        val inserted = doInsert(tableName, snakeJson)
-        inserted != null
+        doUpdate(tableName, snakeColumn, filterValue, snakeJson)
     }
 
     private fun doUpdate(tableName: String, filterColumn: String, filterValue: String, jsonObject: JSONObject): Boolean {
@@ -251,7 +257,11 @@ object SupabaseManager {
                 return true
             } else {
                 lastError = parseSupabaseError(statusCode, bodyStr)
-                Log.e(TAG, "Error updating $tableName ($filterColumn=$filterValue): HTTP $statusCode $bodyStr")
+                if (bodyStr.contains("PGRST205") || bodyStr.contains("42703")) {
+                    Log.w(TAG, "Notice: table or column in $tableName not found in schema cache (PGRST205)")
+                } else {
+                    Log.e(TAG, "Error updating $tableName ($filterColumn=$filterValue): HTTP $statusCode $bodyStr")
+                }
                 return false
             }
         } catch (e: Exception) {

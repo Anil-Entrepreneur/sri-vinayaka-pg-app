@@ -1055,6 +1055,35 @@ fun CommonLoginScreen(
       .background(MaterialTheme.colorScheme.background)
       .systemBarsPadding()
   ) {
+    // Creator Identity Badge (Top-Right corner of Login Section)
+    Surface(
+      shape = RoundedCornerShape(20.dp),
+      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+      modifier = Modifier
+        .align(Alignment.TopEnd)
+        .padding(top = 12.dp, end = 16.dp)
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+      ) {
+        Icon(
+          Icons.Rounded.Code,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(13.dp)
+        )
+        Text(
+          text = "Created by Anil Kumar",
+          fontSize = 11.sp,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.primary
+        )
+      }
+    }
+
     Column(
       modifier = Modifier
         .fillMaxSize()
@@ -2206,6 +2235,16 @@ fun NotificationsCenterScreen(
             TextButton(
               onClick = {
                 notifications.forEach { it.isRead = true }
+                coroutineScope.launch {
+                  SupabaseRepository.markAllNotificationsAsRead("")
+                  NotificationRepository.markAllAsRead("")
+                }
+                try {
+                  val prefs = context.getSharedPreferences("student_notifications_prefs", android.content.Context.MODE_PRIVATE)
+                  val readSet = prefs.getStringSet("read_notif_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                  notifications.forEach { readSet.add(it.id) }
+                  prefs.edit().putStringSet("read_notif_ids", readSet).apply()
+                } catch (e: Exception) { e.printStackTrace() }
                 showToast("Marked all as read")
               },
               contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
@@ -2321,18 +2360,33 @@ fun NotificationsCenterScreen(
               onMarkRead = {
                 if (!notif.isRead) {
                   notif.isRead = true
+                  coroutineScope.launch {
+                    SupabaseRepository.markNotificationAsRead(notif.id)
+                    NotificationRepository.markAsRead(notif.id)
+                  }
+                  try {
+                    val prefs = context.getSharedPreferences("student_notifications_prefs", android.content.Context.MODE_PRIVATE)
+                    val readSet = prefs.getStringSet("read_notif_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                    readSet.add(notif.id)
+                    prefs.edit().putStringSet("read_notif_ids", readSet).apply()
+                  } catch (e: Exception) { e.printStackTrace() }
                   showToast("Marked as read")
                 }
               },
               onDelete = {
+                val notifId = notif.id
                 notifications.remove(notif)
+                coroutineScope.launch {
+                  SupabaseRepository.deleteNotification(notifId)
+                  NotificationRepository.deleteNotification(notifId)
+                }
                 try {
                   val prefs = context.getSharedPreferences("student_notifications_prefs", android.content.Context.MODE_PRIVATE)
                   val deletedSet = prefs.getStringSet("deleted_notif_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-                  deletedSet.add(notif.id)
+                  deletedSet.add(notifId)
                   prefs.edit().putStringSet("deleted_notif_ids", deletedSet).apply()
                 } catch (e: Exception) { e.printStackTrace() }
-                showToast("Notification deleted")
+                showToast("Notification deleted permanently")
               }
             )
           }
@@ -3324,6 +3378,7 @@ fun StudentHomeScreen(
       ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           Text(pgAbout, fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
+          Text("Created by Anil Kumar", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
           HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -4037,6 +4092,37 @@ fun StudentProfileScreen(
           Text("Dark Mode", fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         Switch(checked = isDarkTheme, onCheckedChange = onThemeToggle)
+      }
+    }
+
+    // Official Identity & Creator Attribution Card
+    Card(
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      shape = RoundedCornerShape(16.dp),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+      ) {
+        Text(
+          text = "Sri Vinayaka PG Resident Portal",
+          fontWeight = FontWeight.Bold,
+          fontSize = 14.sp
+        )
+        Text(
+          text = "Created by Anil Kumar",
+          fontWeight = FontWeight.ExtraBold,
+          fontSize = 13.sp,
+          color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+          text = "Version 1.8 (Build 9) • Dedicated Hostel Management",
+          fontSize = 11.sp,
+          color = Color.Gray
+        )
       }
     }
 
@@ -5612,6 +5698,15 @@ fun AdminAppLayout(
                 leadingIcon = { Icon(Icons.Rounded.Restaurant, contentDescription = "Food Menu", tint = Color(0xFF1565C0), modifier = Modifier.size(18.dp)) }
               )
 
+              DropdownMenuItem(
+                text = { Text("Help & Support Contacts", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                onClick = {
+                  activeAdminTab = "help_support"
+                  isMenuExpanded = false
+                },
+                leadingIcon = { Icon(Icons.Rounded.SupportAgent, contentDescription = "Help & Support", tint = Color(0xFF1565C0), modifier = Modifier.size(18.dp)) }
+              )
+
               HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
               DropdownMenuItem(
@@ -5804,6 +5899,10 @@ fun AdminAppLayout(
             onThemeToggle = onThemeToggle,
             onLogout = onLogout,
             onOpenAdminManagement = { activeAdminTab = "admin_management" },
+            showToast = showToast
+          )
+          "help_support" -> AdminHelpSupportScreen(
+            onNavigateBack = { activeAdminTab = "dashboard" },
             showToast = showToast
           )
         }
@@ -8191,8 +8290,14 @@ fun AdminStudentManagementScreen(
               )
               scope.launch {
                 val ok = SupabaseRepository.saveStudentMessage(newMsg)
-                if (ok) {
-                  showToast("Message sent to ${targetStu.name}!")
+                val (notifOk, _) = NotificationRepository.sendStudentNotification(
+                  studentId = targetStu.id,
+                  title = "Message from PG Admin",
+                  message = messageText.trim(),
+                  type = "Admin Message"
+                )
+                if (ok || notifOk) {
+                  showToast("Message sent to ${targetStu.name} and saved in Supabase!")
                 } else {
                   showToast("Failed to send message.")
                 }
@@ -11118,17 +11223,6 @@ fun AdminUpiSettingsPanel(
           modifier = Modifier.fillMaxWidth()
         )
 
-        OutlinedTextField(
-          value = supportPhone,
-          onValueChange = { supportPhone = it },
-          label = { Text("Help & Support Contact Number") },
-          placeholder = { Text("e.g. 9381041932") },
-          leadingIcon = { Icon(Icons.Rounded.SupportAgent, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-          shape = RoundedCornerShape(12.dp),
-          modifier = Modifier.fillMaxWidth()
-        )
-
         // QR Code Selector Box
         Text("Hostel UPI QR Code Image", fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Card(
@@ -11205,10 +11299,6 @@ fun AdminUpiSettingsPanel(
               android.widget.Toast.makeText(context, "Please enter a valid payment phone number!", android.widget.Toast.LENGTH_SHORT).show()
               return@Button
             }
-            if (supportPhone.isNotBlank() && (supportPhone.length < 10 || !supportPhone.all { it.isDigit() || it == '+' || it == ' ' })) {
-              android.widget.Toast.makeText(context, "Please enter a valid support phone number!", android.widget.Toast.LENGTH_SHORT).show()
-              return@Button
-            }
             val updated = PaymentSettings(
               id = paymentSettings?.id ?: "PS001",
               hostelName = hostelName.ifBlank { "SRI VINAYAKA PG" },
@@ -11216,14 +11306,14 @@ fun AdminUpiSettingsPanel(
               receiverName = receiverName.ifBlank { "SRI VINAYAKA PG" },
               qrCodeUrl = qrCodeUrl.trim(),
               phoneNumber = phoneNumber.ifBlank { "9381041932" },
-              supportPhone = supportPhone.ifBlank { "9381041932" },
+              supportPhone = paymentSettings?.supportPhone ?: "7702882380",
               bankName = bankName.ifBlank { "State Bank of India" },
               accountNumber = accountNumber.ifBlank { "39810419320" },
               ifsc = ifsc.ifBlank { "SBIN0020184" },
               status = "Active"
             )
             onSave(updated)
-            android.widget.Toast.makeText(context, "✅ UPI Settings & Phone Numbers saved & synced with all students!", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(context, "✅ UPI Settings saved & synced with all students!", android.widget.Toast.LENGTH_SHORT).show()
           },
           colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
           shape = RoundedCornerShape(12.dp),
@@ -19759,8 +19849,24 @@ fun HelpAndEmergencySupportDialog(
   showToast: (String) -> Unit
 ) {
   val context = LocalContext.current
-  var isEditing by remember { mutableStateOf(false) }
-  var editedPhone by remember(supportInfo) { mutableStateOf(supportInfo.phoneNumber) }
+  val scope = rememberCoroutineScope()
+  var isLoading by remember { mutableStateOf(true) }
+  var remoteContacts by remember { mutableStateOf<List<HelpSupportContact>>(emptyList()) }
+
+  fun loadContacts() {
+    scope.launch {
+      isLoading = true
+      try {
+        val list = HelpSupportRepository.fetchContacts()
+        remoteContacts = list
+      } catch (_: Exception) {}
+      isLoading = false
+    }
+  }
+
+  LaunchedEffect(Unit) {
+    loadContacts()
+  }
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -19822,225 +19928,235 @@ fun HelpAndEmergencySupportDialog(
             }
           }
 
-          IconButton(
-            onClick = onDismiss,
-            modifier = Modifier
-              .size(32.dp)
-              .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), CircleShape)
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
-            Icon(
-              imageVector = Icons.Rounded.Close,
-              contentDescription = "Close",
-              modifier = Modifier.size(18.dp)
-            )
+            IconButton(
+              onClick = {
+                loadContacts()
+                showToast("Refreshed contacts from server!")
+              },
+              modifier = Modifier
+                .size(32.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), CircleShape)
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Refresh Contacts",
+                modifier = Modifier.size(18.dp)
+              )
+            }
+            IconButton(
+              onClick = onDismiss,
+              modifier = Modifier
+                .size(32.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), CircleShape)
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Close",
+                modifier = Modifier.size(18.dp)
+              )
+            }
           }
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-        // Emergency Contact Card
-        Card(
-          colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-          ),
-          shape = RoundedCornerShape(18.dp),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        // Dynamic Contacts List from Supabase / HelpSupportRepository
+        if (isLoading) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 24.dp),
+            contentAlignment = Alignment.Center
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-              ) {
-                Box(
-                  modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                  contentAlignment = Alignment.Center
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.Person,
-                    contentDescription = "Contact Person",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                  )
-                }
-                Column {
-                  Text(
-                    text = "Emergency Contact",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.Gray
-                  )
-                  Text(
-                    text = supportInfo.contactName,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                  )
-                }
-              }
-
-              if (isAdmin) {
-                IconButton(
-                  onClick = { isEditing = !isEditing },
-                  modifier = Modifier.size(32.dp)
-                ) {
-                  Icon(
-                    imageVector = if (isEditing) Icons.Rounded.Close else Icons.Rounded.Edit,
-                    contentDescription = "Edit Support Contact",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                  )
-                }
-              }
+              CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+              Text("Loading live contacts...", fontSize = 12.sp, color = Color.Gray)
             }
-
-            if (isEditing) {
-              Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                  value = editedPhone,
-                  onValueChange = { editedPhone = it },
-                  label = { Text("Edit Support Mobile Number", fontSize = 11.sp) },
-                  placeholder = { Text("e.g. 9381041932") },
-                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                  singleLine = true,
-                  shape = RoundedCornerShape(10.dp),
-                  modifier = Modifier.fillMaxWidth()
-                )
+          }
+        } else if (remoteContacts.isEmpty()) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 16.dp),
+            contentAlignment = Alignment.Center
+          ) {
+            Text("No active support contacts found.", fontSize = 13.sp, color = Color.Gray)
+          }
+        } else {
+          remoteContacts.forEach { contact ->
+            Card(
+              colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+              ),
+              shape = RoundedCornerShape(18.dp),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+              ) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
                 ) {
-                  TextButton(onClick = { isEditing = false }) {
-                    Text("Cancel", fontSize = 11.sp)
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                  ) {
+                    Box(
+                      modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                      contentAlignment = Alignment.Center
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = "Contact Person",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                      )
+                    }
+                    Column {
+                      Text(
+                        text = contact.category.ifBlank { "Management" },
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Gray
+                      )
+                      Text(
+                        text = contact.name,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                      )
+                    }
                   }
+                  Surface(
+                    color = Color(0xFFE8F5E9),
+                    shape = RoundedCornerShape(8.dp)
+                  ) {
+                    Text(
+                      text = "Active 24/7",
+                      fontSize = 10.sp,
+                      fontWeight = FontWeight.Bold,
+                      color = Color(0xFF2E7D32),
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                  }
+                }
+
+                // Contact Number Field
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Column {
+                    Text(
+                      text = "CONTACT NUMBER",
+                      fontSize = 9.sp,
+                      fontWeight = FontWeight.ExtraBold,
+                      color = MaterialTheme.colorScheme.primary,
+                      letterSpacing = 0.5.sp
+                    )
+                    Text(
+                      text = contact.mobileNumber,
+                      fontSize = 16.sp,
+                      fontWeight = FontWeight.Bold,
+                      fontFamily = FontFamily.Monospace,
+                      color = MaterialTheme.colorScheme.onSurface
+                    )
+                  }
+                  Surface(
+                    color = Color(0xFFE3F2FD),
+                    shape = RoundedCornerShape(8.dp)
+                  ) {
+                    Text(
+                      text = "Official",
+                      fontSize = 10.sp,
+                      fontWeight = FontWeight.Bold,
+                      color = Color(0xFF1565C0),
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                  }
+                }
+
+                // Action Buttons (Call & WhatsApp)
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                   Button(
                     onClick = {
-                      if (editedPhone.isBlank() || editedPhone.length < 10) {
-                        showToast("Please enter a valid mobile number")
-                      } else {
-                        onSaveSupportPhone?.invoke(editedPhone)
-                        isEditing = false
+                      try {
+                        val intent = Intent(Intent.ACTION_DIAL).apply {
+                          data = Uri.parse("tel:${contact.mobileNumber}")
+                        }
+                        context.startActivity(intent)
+                      } catch (e: Exception) {
+                        showToast("Unable to launch phone dialer.")
                       }
                     },
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                      containerColor = Color(0xFF1565C0)
+                    ),
+                    modifier = Modifier
+                      .weight(1f)
+                      .height(44.dp)
                   ) {
-                    Text("Save", fontSize = 11.sp)
+                    Icon(
+                      imageVector = Icons.Rounded.Call,
+                      contentDescription = "Call",
+                      modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Call Now", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                  }
+
+                  Button(
+                    onClick = {
+                      val cleanNumber = contact.mobileNumber.replace(Regex("[^0-9]"), "")
+                      val formattedNumber = if (cleanNumber.startsWith("91")) cleanNumber else "91$cleanNumber"
+                      val whatsappUri = Uri.parse("https://wa.me/$formattedNumber?text=Hello%20Management")
+                      val intent = Intent(Intent.ACTION_VIEW, whatsappUri)
+                      try {
+                        context.startActivity(intent)
+                      } catch (e: Exception) {
+                        showToast("WhatsApp is not installed on this device.")
+                      }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                      containerColor = Color(0xFF25D366),
+                      contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                      .weight(1f)
+                      .height(44.dp)
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.Chat,
+                      contentDescription = "WhatsApp",
+                      modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Chat on WhatsApp", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                   }
                 }
               }
-            } else {
-              // Contact Number Field
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-                  .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Column {
-                  Text(
-                    text = "CONTACT NUMBER",
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    letterSpacing = 0.5.sp
-                  )
-                  Text(
-                    text = supportInfo.phoneNumber,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurface
-                  )
-                }
-                Surface(
-                  color = Color(0xFFE8F5E9),
-                  shape = RoundedCornerShape(8.dp)
-                ) {
-                  Text(
-                    text = "Available 24/7",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF2E7D32),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                  )
-                }
-              }
-            }
-
-            // Call Now Button (Large, Blue Accent)
-            Button(
-              onClick = {
-                try {
-                  val intent = Intent(Intent.ACTION_DIAL).apply {
-                    data = Uri.parse("tel:${supportInfo.phoneNumber}")
-                  }
-                  context.startActivity(intent)
-                } catch (e: Exception) {
-                  showToast("Unable to launch phone dialer.")
-                }
-              },
-              shape = RoundedCornerShape(14.dp),
-              colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF1565C0)
-              ),
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-              elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Call,
-                contentDescription = "Call Now",
-                modifier = Modifier.size(20.dp)
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text("Call Now", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            }
-
-            // WhatsApp Chat Button (Large, Green Accent)
-            Button(
-              onClick = {
-                val cleanNumber = supportInfo.whatsappNumber.replace(Regex("[^0-9]"), "")
-                val formattedNumber = if (cleanNumber.startsWith("91")) cleanNumber else "91$cleanNumber"
-                val whatsappUri = Uri.parse("https://api.whatsapp.com/send?phone=$formattedNumber")
-                val intent = Intent(Intent.ACTION_VIEW, whatsappUri)
-                try {
-                  context.startActivity(intent)
-                } catch (e: Exception) {
-                  showToast("WhatsApp is not installed on this device.")
-                }
-              },
-              shape = RoundedCornerShape(14.dp),
-              colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF25D366),
-                contentColor = Color.White
-              ),
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-              elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Chat,
-                contentDescription = "Chat on WhatsApp",
-                modifier = Modifier.size(20.dp)
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text("Chat on WhatsApp", fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
           }
         }

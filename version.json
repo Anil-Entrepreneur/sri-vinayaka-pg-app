@@ -1,8 +1,7 @@
 {
-  "latestVersionCode": 9,
-  "minimumSupportedVersionCode": 8,
-  "versionName": "1.8",
-  "apkUrl": "https://github.com/anilkumargosala123/srivinayakapg/releases/latest/download/SriVinayakaPG_v1.8.apk",
-  "fallbackApkUrl": "https://cedclsdnppmfrvhszxll.supabase.co/storage/v1/object/public/updates/SriVinayakaPG.apk",
-  "releaseNotes": "v1.8: Connected live Admin UPI & Help/Support settings to Supabase, enlarged payment proof preview with zoom support, and performance optimizations."
+  "version": "1.8",
+  "versionCode": 9,
+  "apkFile": "release-apk/SriVinayakaPG_v1.8_release.apk",
+  "localApkPath": "release-apk/SriVinayakaPG_v1.8_release.apk",
+  "releaseNotes": "v1.8: Creator identity attribution ('Created by Anil Kumar'), live Help & Support contact directory connected to Supabase public.help_support_contacts with multi-contact support, direct Call/WhatsApp actions, persistent Supabase notifications center, and real-time UPI and Bank payment settings integration."
 }
