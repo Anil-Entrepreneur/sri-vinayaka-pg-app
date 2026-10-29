@@ -15,5 +15,7 @@ app/build
 *.jks
 debug.keystore
 debug.keystore.base64
-*.apk
+# Allow APK files to be tracked and displayed in AI Studio File Explorer
+!*.apk
+!release-apk/**
 .build-outputs/

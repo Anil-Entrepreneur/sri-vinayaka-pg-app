@@ -1,0 +1,8 @@
+{
+  "version": "1.8",
+  "versionCode": 9,
+  "apkFile": "SriVinayakaPG_v1.8.apk",
+  "localApkPath": "release-apk/SriVinayakaPG_v1.8.apk",
+  "releaseApkPath": "release-apk/SriVinayakaPG_v1.8_release.apk",
+  "releaseNotes": "v1.8: Creator identity attribution ('Created by Anil Kumar'), live Help & Support contact directory connected to Supabase public.help_support_contacts with multi-contact support, direct Call/WhatsApp actions, persistent Supabase notifications center, and real-time UPI and Bank payment settings integration."
+}
