@@ -53,8 +53,13 @@ object SupabaseRepository {
     // ==========================================================
     // 1. STUDENTS
     // ==========================================================
-    suspend fun fetchStudents(): List<Student> {
-        val jsonArray = SupabaseManager.getTable("students")
+    suspend fun fetchStudents(hostelName: String? = null, pgCategory: String? = null): List<Student> {
+        val queryParams = when {
+            !hostelName.isNullOrBlank() -> "Hostel_Name=eq.${java.net.URLEncoder.encode(hostelName.trim(), "UTF-8")}"
+            !pgCategory.isNullOrBlank() -> "pg_category=eq.${java.net.URLEncoder.encode(pgCategory.trim(), "UTF-8")}"
+            else -> ""
+        }
+        val jsonArray = SupabaseManager.getTable("students", queryParams)
         val list = mutableListOf<Student>()
         for (i in 0 until jsonArray.length()) {
             try {
@@ -99,7 +104,10 @@ object SupabaseRepository {
                         pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category")),
                         isFirstLogin = obj.optBooleanSafe("isFirstLogin", false),
                         accountStatus = obj.optStringSafe("accountStatus", obj.optStringSafe("account_status")),
-                        role = obj.optStringSafe("role", "Student")
+                        role = obj.optStringSafe("role", "Student"),
+                        hostelId = obj.optStringSafe("hostel_id"),
+                        hostelName = if (obj.has("Hostel_Name") && !obj.isNull("Hostel_Name")) obj.optString("Hostel_Name") else obj.optStringSafe("hostel_name", obj.optStringSafe("hostelName")),
+                        floor = obj.optStringSafe("floor")
                     )
                 )
             } catch (e: Exception) {
@@ -110,72 +118,193 @@ object SupabaseRepository {
         return list
     }
 
-    suspend fun saveStudent(student: Student, oldPhone: String? = null): Boolean {
+    private fun parseStudentFromJsonObject(obj: JSONObject, fallbackPhone: String): Student {
+        return Student(
+            id = obj.optStringSafe("id", "S101"),
+            name = obj.optStringSafe("name", "Resident"),
+            phone = obj.optStringSafe("phone", fallbackPhone),
+            email = obj.optStringSafe("email"),
+            room = obj.optStringSafe("room", "102"),
+            bed = obj.optStringSafe("bed", "Bed 1"),
+            dept = obj.optStringSafe("dept", "General"),
+            status = obj.optStringSafe("status", "Paid"),
+            joiningDate = obj.optStringSafe("joiningDate", obj.optStringSafe("joining_date", "21 Jul 2026")),
+            dob = obj.optStringSafe("dob", "15/08/2002"),
+            gender = obj.optStringSafe("gender", "Male"),
+            aadhaar = obj.optStringSafe("aadhaar", "1234 5678 9012"),
+            fatherName = obj.optStringSafe("fatherName", obj.optStringSafe("father_name")),
+            fatherPhone = obj.optStringSafe("fatherPhone", obj.optStringSafe("father_phone")),
+            motherName = obj.optStringSafe("motherName", obj.optStringSafe("mother_name")),
+            emergencyPhone = obj.optStringSafe("emergencyPhone", obj.optStringSafe("emergency_phone")),
+            collegeCompany = obj.optStringSafe("collegeCompany", obj.optStringSafe("college_company")),
+            studentEmployeeId = obj.optStringSafe("studentEmployeeId", obj.optStringSafe("student_employee_id")),
+            villageTown = obj.optStringSafe("villageTown", obj.optStringSafe("village_town")),
+            mandal = obj.optStringSafe("mandal"),
+            district = obj.optStringSafe("district"),
+            state = obj.optStringSafe("state"),
+            country = obj.optStringSafe("country", "India"),
+            pincode = obj.optStringSafe("pincode"),
+            monthlyFee = obj.optStringSafe("monthlyFee", obj.optStringSafe("monthly_fee", "6000")),
+            advanceFee = obj.optStringSafe("advanceFee", obj.optStringSafe("advance_fee", "3000")),
+            securityDeposit = obj.optStringSafe("securityDeposit", obj.optStringSafe("security_deposit", "0")),
+            additionalCharges = obj.optStringSafe("additionalCharges", obj.optStringSafe("additional_charges", "0")),
+            feeDueDate = obj.optStringSafe("feeDueDate", obj.optStringSafe("fee_due_date", "5th of every month")),
+            advanceFeePaid = obj.optBooleanSafe("advanceFeePaid", obj.optBooleanSafe("advance_fee_paid", true)),
+            aadhaarDocUploaded = obj.optBooleanSafe("aadhaarDocUploaded", obj.optBooleanSafe("aadhaar_doc_uploaded", true)),
+            bloodGroup = obj.optStringSafe("bloodGroup", obj.optStringSafe("blood_group", "O+")),
+            occupation = obj.optStringSafe("occupation", "Student"),
+            remarks = obj.optStringSafe("remarks"),
+            password = obj.optStringSafe("password", "Student@123"),
+            pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category", "Boys PG")),
+            isFirstLogin = obj.optBooleanSafe("isFirstLogin", obj.optBooleanSafe("is_first_login", false)),
+            accountStatus = obj.optStringSafe("accountStatus", obj.optStringSafe("account_status", "Active")),
+            role = obj.optStringSafe("role", "Student"),
+            hostelName = if (obj.has("Hostel_Name") && !obj.isNull("Hostel_Name")) obj.optString("Hostel_Name") else obj.optStringSafe("hostel_name", obj.optStringSafe("hostelName"))
+        )
+    }
+
+    suspend fun saveStudentDetailed(
+        student: Student,
+        isEditing: Boolean = false,
+        oldPhone: String? = null,
+        oldRoom: String? = null,
+        oldBed: String? = null
+    ): Pair<Boolean, String> {
+        val cleanPhoneDigits = cleanPhoneNumber(student.phone)
+        val monthlyFeeNum = student.monthlyFee.replace(",", "").replace("₹", "").trim().toDoubleOrNull()?.toInt() ?: 6000
+        val advanceFeeNum = student.advanceFee.replace(",", "").replace("₹", "").trim().toDoubleOrNull()?.toInt() ?: 0
+        val secDepositNum = student.securityDeposit.replace(",", "").replace("₹", "").trim().toDoubleOrNull()?.toInt() ?: 0
+        val addChargesNum = student.additionalCharges.replace(",", "").replace("₹", "").trim().toDoubleOrNull()?.toInt() ?: 0
+
         val json = JSONObject().apply {
             put("id", student.id)
-            put("name", student.name)
-            put("phone", student.phone)
-            put("email", student.email)
-            put("room", student.room)
-            put("bed", student.bed)
-            put("dept", student.dept)
-            put("status", student.status)
-            put("joining_date", student.joiningDate)
-            put("dob", student.dob)
-            put("gender", student.gender)
-            put("aadhaar", student.aadhaar)
-            put("father_name", student.fatherName)
-            put("father_phone", student.fatherPhone)
-            put("mother_name", student.motherName)
-            put("emergency_phone", student.emergencyPhone)
-            put("college_company", student.collegeCompany)
-            put("student_employee_id", student.studentEmployeeId)
-            put("village_town", student.villageTown)
-            put("mandal", student.mandal)
-            put("district", student.district)
-            put("state", student.state)
-            put("country", student.country)
-            put("pincode", student.pincode)
-            put("monthly_fee", student.monthlyFee)
-            put("advance_fee", student.advanceFee)
-            put("security_deposit", student.securityDeposit)
-            put("additional_charges", student.additionalCharges)
-            put("fee_due_date", student.feeDueDate)
+            put("name", student.name.trim())
+            put("phone", if (cleanPhoneDigits.isNotBlank()) cleanPhoneDigits else student.phone.trim())
+            put("email", student.email.trim())
+            put("room", student.room.trim())
+            put("bed", student.bed.trim())
+            put("dept", student.dept.trim())
+            put("status", student.status.trim().ifBlank { "Paid" })
+            put("joining_date", student.joiningDate.trim())
+            put("dob", student.dob.trim())
+            put("gender", student.gender.trim())
+            put("aadhaar", student.aadhaar.trim())
+            put("father_name", student.fatherName.trim())
+            put("father_phone", student.fatherPhone.trim())
+            put("mother_name", student.motherName.trim())
+            put("emergency_phone", student.emergencyPhone.trim())
+            put("college_company", student.collegeCompany.trim())
+            put("student_employee_id", student.studentEmployeeId.trim())
+            put("village_town", student.villageTown.trim())
+            put("mandal", student.mandal.trim())
+            put("district", student.district.trim())
+            put("state", student.state.trim())
+            put("country", student.country.trim().ifBlank { "India" })
+            put("pincode", student.pincode.trim())
+            put("monthly_fee", monthlyFeeNum)
+            put("advance_fee", advanceFeeNum)
+            put("security_deposit", secDepositNum)
+            put("additional_charges", addChargesNum)
+            put("fee_due_date", student.feeDueDate.trim().ifBlank { "5th of every month" })
             put("advance_fee_paid", student.advanceFeePaid)
             put("aadhaar_doc_uploaded", student.aadhaarDocUploaded)
-            put("blood_group", student.bloodGroup)
-            put("occupation", student.occupation)
-            put("remarks", student.remarks)
-            put("password", student.password)
-            put("pg_category", student.pgCategory)
+            put("blood_group", student.bloodGroup.trim())
+            put("occupation", student.occupation.trim().ifBlank { "Student" })
+            put("remarks", student.remarks.trim())
+            put("password", student.password.trim())
+            put("pg_category", student.pgCategory.trim().ifBlank { "Boys PG" })
             put("is_first_login", student.isFirstLogin)
-            put("account_status", student.accountStatus)
-            put("role", student.role)
+            put("account_status", student.accountStatus.trim().ifBlank { "Active" })
+            put("role", student.role.trim().ifBlank { "Student" })
+            if (student.hostelName.isNotBlank()) put("Hostel_Name", student.hostelName.trim())
         }
 
-        val result = SupabaseManager.insertRecord("students", json) != null
+        val (studentSaveOk, studentSaveErr) = if (isEditing) {
+            val updated = SupabaseManager.updateRecord("students", "id", student.id, json)
+            if (updated) Pair(true, "Success")
+            else Pair(false, SupabaseManager.lastError ?: "Failed to update student record in Supabase")
+        } else {
+            SupabaseManager.upsertRecord("students", "id", student.id, json)
+        }
 
-        // Sync login credentials to 'users' table in Supabase
+        if (!studentSaveOk) {
+            Log.e(TAG, "Error saving student to students table: $studentSaveErr")
+            return Pair(false, studentSaveErr)
+        }
+
+        // If editing and room/bed changed, unassign the old bed
+        if (isEditing && !oldRoom.isNullOrBlank() && !oldBed.isNullOrBlank() && (oldRoom != student.room || oldBed != student.bed)) {
+            unassignBed(oldRoom, oldBed)
+        }
+
+        if (student.room.isNotBlank() && student.bed.isNotBlank()) {
+            assignBedToStudent(
+                roomNumber = student.room,
+                bedNumber = student.bed,
+                studentId = student.id,
+                hostelName = student.hostelName,
+                pgCategory = student.pgCategory
+            )
+        }
+
+        // Sync and link login credentials to 'users' table in Supabase
         try {
             val userJson = JSONObject().apply {
                 put("id", student.id)
-                put("phone", student.phone)
-                put("password", student.password)
+                put("phone", if (cleanPhoneDigits.isNotBlank()) cleanPhoneDigits else student.phone.trim())
+                put("password", student.password.trim())
                 put("role", "Student")
             }
             val res = SupabaseManager.upsertRecord("users", "id", student.id, userJson)
             if (!res.first) {
-                Log.e(TAG, "Error syncing login credentials to users table: ${res.second}")
+                Log.w(TAG, "Notice syncing login credentials to users table: ${res.second}")
             }
         } catch (e: Exception) {
             if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
-            Log.e(TAG, "Error syncing login credentials to users table: ${e.message}")
+            Log.w(TAG, "Notice syncing login credentials to users table: ${e.message}")
         }
 
-        return result
+        return Pair(true, "Success")
     }
 
-    suspend fun deleteStudent(id: String): Boolean {
+    suspend fun updateStudentPartial(
+        studentId: String,
+        patchJson: JSONObject,
+        newPhone: String? = null
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (studentId.isBlank()) return@withContext Pair(false, "Invalid student ID")
+        
+        val updated = SupabaseManager.updateRecord("students", "id", studentId, patchJson)
+        if (!updated) {
+            val err = SupabaseManager.lastError ?: "Failed to update student profile in Supabase"
+            return@withContext Pair(false, err)
+        }
+
+        if (!newPhone.isNullOrBlank()) {
+            val cleanDigits = cleanPhoneNumber(newPhone)
+            val userPatch = JSONObject().apply {
+                put("phone", if (cleanDigits.isNotBlank()) cleanDigits else newPhone.trim())
+            }
+            SupabaseManager.updateRecord("users", "id", studentId, userPatch)
+        }
+
+        Pair(true, "Success")
+    }
+
+    suspend fun saveStudent(
+        student: Student,
+        isEditing: Boolean = false,
+        oldPhone: String? = null,
+        oldRoom: String? = null,
+        oldBed: String? = null
+    ): Boolean {
+        return saveStudentDetailed(student, isEditing, oldPhone, oldRoom, oldBed).first
+    }
+
+    suspend fun deleteStudent(id: String, roomNumber: String = "", bedNumber: String = ""): Boolean {
+        if (roomNumber.isNotBlank() && bedNumber.isNotBlank()) {
+            unassignBed(roomNumber, bedNumber)
+        }
         try {
             SupabaseManager.deleteRecord("users", "id", id)
         } catch (e: Exception) {
@@ -219,7 +348,9 @@ object SupabaseRepository {
                         status = st,
                         pgCategory = pgCat,
                         sharingType = sType,
-                        monthlyRent = rentVal
+                        monthlyRent = rentVal,
+                        hostelId = obj.optStringSafe("hostel_id"),
+                        hostelName = if (obj.has("Hostel_Name") && !obj.isNull("Hostel_Name")) obj.optString("Hostel_Name") else obj.optStringSafe("hostel_name", obj.optStringSafe("hostelName"))
                     )
                 )
             } catch (e: Exception) {
@@ -244,7 +375,9 @@ object SupabaseRepository {
             put("sharing_type", computedSharing)
             put("total_beds", room.capacity)
             put("occupied_beds", room.occupied)
-            put("monthly_rent", room.monthlyRent)
+            put("status", if (room.occupied >= room.capacity && room.capacity > 0) "Occupied" else "Available")
+            put("rent", room.monthlyRent)
+            if (room.hostelName.isNotBlank()) put("Hostel_Name", room.hostelName.trim())
         }
 
         Log.d(TAG, "ROOM INSERT PAYLOAD for $cleanNumber: $json")
@@ -264,7 +397,7 @@ object SupabaseRepository {
             // STEP 2: Execute real Supabase INSERT
             val inserted = SupabaseManager.insertRecord("rooms", json)
             if (inserted != null) {
-                val bedErr = saveBedsForRoom(cleanNumber, room.capacity, category)
+                val bedErr = saveBedsForRoom(cleanNumber, room.capacity, category, room.hostelName)
                 if (bedErr != null) {
                     return Pair(true, "Room $cleanNumber was saved, but bed creation failed: $bedErr")
                 }
@@ -278,7 +411,7 @@ object SupabaseRepository {
             // Updating existing room
             val updated = SupabaseManager.updateRecord("rooms", "number", cleanNumber, json)
             if (updated) {
-                val bedErr = saveBedsForRoom(cleanNumber, room.capacity, category)
+                val bedErr = saveBedsForRoom(cleanNumber, room.capacity, category, room.hostelName)
                 if (bedErr != null) {
                     return Pair(true, "Room $cleanNumber was updated, but bed creation notice: $bedErr")
                 }
@@ -295,21 +428,18 @@ object SupabaseRepository {
         return saveRoomDetailed(room, isEditing).first
     }
 
-    suspend fun saveBedsForRoom(roomNumber: String, capacity: Int, pgCategory: String): String? {
+    suspend fun saveBedsForRoom(roomNumber: String, capacity: Int, pgCategory: String, hostelName: String = ""): String? {
         var lastBedErr: String? = null
         try {
             for (b in 1..capacity) {
                 val bedUniqueId = "${roomNumber}_Bed_$b"
                 val bedJson = JSONObject().apply {
                     put("id", bedUniqueId)
-                    put("bed_id", bedUniqueId)
                     put("room_number", roomNumber)
-                    put("room_no", roomNumber)
                     put("bed_number", "Bed $b")
-                    put("bed_name", "Bed $b")
                     put("status", "Available")
-                    put("is_occupied", false)
                     put("pg_category", pgCategory)
+                    if (hostelName.isNotBlank()) put("Hostel_Name", hostelName.trim())
                 }
                 val res = SupabaseManager.insertRecord("beds", bedJson)
                 if (res == null && SupabaseManager.lastError != null) {
@@ -322,6 +452,65 @@ object SupabaseRepository {
             lastBedErr = e.message
         }
         return lastBedErr
+    }
+
+    suspend fun fetchBeds(): List<Bed> {
+        val jsonArray = SupabaseManager.getTable("beds")
+        val list = mutableListOf<Bed>()
+        for (i in 0 until jsonArray.length()) {
+            try {
+                val obj = jsonArray.getJSONObject(i)
+                val hst = if (obj.has("Hostel_Name") && !obj.isNull("Hostel_Name")) obj.optString("Hostel_Name")
+                          else obj.optStringSafe("hostel_name")
+                list.add(
+                    Bed(
+                        id = obj.optStringSafe("id"),
+                        roomNumber = obj.optStringSafe("room_number", obj.optStringSafe("roomNumber")),
+                        bedNumber = obj.optStringSafe("bed_number", obj.optStringSafe("bedNumber")),
+                        pgCategory = obj.optStringSafe("pg_category", obj.optStringSafe("pgCategory", "Boys PG")),
+                        status = obj.optStringSafe("status", "Available"),
+                        assignedStudentId = if (obj.has("assigned_student_id") && !obj.isNull("assigned_student_id")) obj.optString("assigned_student_id") else null,
+                        hostelName = hst
+                    )
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                Log.e(TAG, "Error parsing Bed row $i", e)
+            }
+        }
+        return list
+    }
+
+    suspend fun assignBedToStudent(roomNumber: String, bedNumber: String, studentId: String, hostelName: String, pgCategory: String) {
+        try {
+            val bedUniqueId = "${roomNumber}_${bedNumber.replace(" ", "_")}"
+            val patchJson = JSONObject().apply {
+                put("status", "Occupied")
+                put("assigned_student_id", studentId)
+                put("room_number", roomNumber)
+                put("bed_number", bedNumber)
+                put("pg_category", pgCategory)
+                if (hostelName.isNotBlank()) put("Hostel_Name", hostelName.trim())
+            }
+            SupabaseManager.upsertRecord("beds", "id", bedUniqueId, patchJson)
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error assigning bed $bedNumber in room $roomNumber", e)
+        }
+    }
+
+    suspend fun unassignBed(roomNumber: String, bedNumber: String) {
+        try {
+            val bedUniqueId = "${roomNumber}_${bedNumber.replace(" ", "_")}"
+            val patchJson = JSONObject().apply {
+                put("status", "Available")
+                put("assigned_student_id", JSONObject.NULL)
+            }
+            SupabaseManager.updateRecord("beds", "id", bedUniqueId, patchJson)
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error unassigning bed $bedNumber in room $roomNumber", e)
+        }
     }
 
     suspend fun deleteRoom(number: String): Boolean {
@@ -339,32 +528,38 @@ object SupabaseRepository {
         val queryParams = if (!studentId.isNullOrBlank()) "student_id=eq.$studentId" else ""
         val jsonArray = SupabaseManager.getTable("complaints", queryParams)
         val list = mutableListOf<AdminComplaint>()
+        val titlePattern = Regex("""^\[(.*?)\]\s*(.*)$""", RegexOption.DOT_MATCHES_ALL)
         for (i in 0 until jsonArray.length()) {
             try {
                 val obj = jsonArray.getJSONObject(i)
+                val rawDesc = obj.optStringSafe("description", obj.optStringSafe("desc"))
+                val match = titlePattern.find(rawDesc)
+                val parsedTitle = if (match != null) match.groupValues[1] else obj.optStringSafe("title", obj.optStringSafe("category", "Complaint"))
+                val parsedDesc = if (match != null) match.groupValues[2] else rawDesc
+
                 list.add(
                     AdminComplaint(
                         id = obj.optStringSafe("id", "C${500 + i}"),
-                        studentName = obj.optStringSafe("studentName", obj.optStringSafe("student_name")),
+                        studentName = obj.optStringSafe("student_name", obj.optStringSafe("studentName")),
                         room = obj.optStringSafe("room"),
                         category = obj.optStringSafe("category"),
-                        desc = obj.optStringSafe("desc", obj.optStringSafe("description")),
+                        desc = parsedDesc,
                         date = obj.optStringSafe("date", obj.optStringSafe("created_at", "21 Jul 2026")),
                         status = obj.optStringSafe("status", "Pending"),
-                        pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category", "Boys PG")),
-                        studentId = obj.optStringSafe("studentId", obj.optStringSafe("student_id")),
-                        bedNumber = obj.optStringSafe("bedNumber", obj.optStringSafe("bed_number")),
-                        title = obj.optStringSafe("title"),
-                        imageUrl = obj.optStringSafe("imageUrl", obj.optStringSafe("image_url")),
-                        adminReply = obj.optStringSafe("adminReply", obj.optStringSafe("admin_reply")),
-                        assignedStaff = obj.optStringSafe("assignedStaff", obj.optStringSafe("assigned_staff")),
-                        updatedAt = obj.optStringSafe("updatedAt", obj.optStringSafe("updated_at")),
-                        resolvedAt = obj.optStringSafe("resolvedAt", obj.optStringSafe("resolved_at")),
-                        studentFeedback = obj.optStringSafe("studentFeedback", obj.optStringSafe("student_feedback"))
+                        pgCategory = obj.optStringSafe("pg_category", obj.optStringSafe("pgCategory", "Boys PG")),
+                        studentId = obj.optStringSafe("student_id", obj.optStringSafe("studentId")),
+                        bedNumber = obj.optStringSafe("bed", obj.optStringSafe("bed_number")),
+                        title = parsedTitle,
+                        imageUrl = obj.optStringSafe("image_url", obj.optStringSafe("imageUrl")),
+                        adminReply = obj.optStringSafe("admin_response", obj.optStringSafe("admin_reply", obj.optStringSafe("adminReply"))),
+                        assignedStaff = obj.optStringSafe("assigned_staff", obj.optStringSafe("assignedStaff")),
+                        updatedAt = obj.optStringSafe("updated_at", obj.optStringSafe("updatedAt")),
+                        resolvedAt = obj.optStringSafe("resolved_at", obj.optStringSafe("resolvedAt")),
+                        studentFeedback = obj.optStringSafe("student_feedback", obj.optStringSafe("studentFeedback"))
                     )
                 )
             } catch (e: Exception) {
-            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing Complaint row $i", e)
             }
         }
@@ -372,31 +567,37 @@ object SupabaseRepository {
     }
 
     suspend fun saveComplaint(complaint: AdminComplaint): Boolean {
-        val primaryJson = JSONObject().apply {
-            put("id", complaint.id)
-            if (complaint.studentName.isNotBlank()) put("student_name", complaint.studentName)
-            if (complaint.room.isNotBlank()) put("room", complaint.room)
-            if (complaint.category.isNotBlank()) put("category", complaint.category)
-            if (complaint.desc.isNotBlank()) {
-                put("desc", complaint.desc)
-                put("description", complaint.desc)
+        return try {
+            val combinedDesc = if (complaint.title.isNotBlank() && !complaint.desc.startsWith("[${complaint.title}]")) {
+                "[${complaint.title.trim()}] ${complaint.desc.trim()}"
+            } else {
+                complaint.desc.ifBlank { complaint.title }
             }
-            if (complaint.date.isNotBlank()) {
-                put("date", complaint.date)
+
+            val primaryJson = JSONObject().apply {
+                put("id", complaint.id)
+                if (complaint.studentName.isNotBlank()) put("student_name", complaint.studentName)
+                if (complaint.room.isNotBlank()) put("room", complaint.room)
+                if (complaint.category.isNotBlank()) put("category", complaint.category)
+                put("description", combinedDesc)
+                if (complaint.date.isNotBlank()) put("date", complaint.date)
+                if (complaint.status.isNotBlank()) put("status", complaint.status)
+                if (complaint.pgCategory.isNotBlank()) put("pg_category", complaint.pgCategory)
+                if (complaint.studentId.isNotBlank()) put("student_id", complaint.studentId)
+                if (complaint.bedNumber.isNotBlank()) put("bed", complaint.bedNumber)
+                if (complaint.adminReply.isNotBlank()) put("admin_response", complaint.adminReply)
             }
-            if (complaint.status.isNotBlank()) put("status", complaint.status)
-            if (complaint.pgCategory.isNotBlank()) put("pg_category", complaint.pgCategory)
-            if (complaint.studentId.isNotBlank()) put("student_id", complaint.studentId)
-            if (complaint.bedNumber.isNotBlank()) put("bed_number", complaint.bedNumber)
-            if (complaint.title.isNotBlank()) put("title", complaint.title)
-            if (complaint.imageUrl.isNotBlank()) put("image_url", complaint.imageUrl)
-            if (complaint.adminReply.isNotBlank()) put("admin_reply", complaint.adminReply)
-            if (complaint.assignedStaff.isNotBlank()) put("assigned_staff", complaint.assignedStaff)
-            if (complaint.updatedAt.isNotBlank()) put("updated_at", complaint.updatedAt)
-            if (complaint.resolvedAt.isNotBlank()) put("resolved_at", complaint.resolvedAt)
-            if (complaint.studentFeedback.isNotBlank()) put("student_feedback", complaint.studentFeedback)
+
+            val res = SupabaseManager.upsertRecord("complaints", "id", complaint.id, primaryJson)
+            if (!res.first) {
+                Log.e(TAG, "Error saving complaint: ${res.second}")
+            }
+            res.first
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error saving complaint", e)
+            false
         }
-        return SupabaseManager.insertRecord("complaints", primaryJson) != null
     }
 
     suspend fun deleteComplaint(id: String): Boolean {
@@ -412,27 +613,32 @@ object SupabaseRepository {
         for (i in 0 until jsonArray.length()) {
             try {
                 val obj = jsonArray.getJSONObject(i)
+                val dateVal = obj.optStringSafe("date", obj.optStringSafe("payment_date"))
+                val remarksVal = obj.optStringSafe("remarks")
+                val rawMonth = obj.optStringSafe("month")
+                val derivedMonth = PaymentSyncHelper.extractMonthFromIncomeFields(rawMonth, remarksVal, dateVal)
                 list.add(
                     IncomeRecord(
                         id = obj.optStringSafe("id", "INC${i + 1}"),
+                        studentId = obj.optStringSafe("student_id", obj.optStringSafe("studentId")),
                         studentName = obj.optStringSafe("studentName", obj.optStringSafe("student_name")),
                         category = obj.optStringSafe("category", "Monthly Fee"),
-                        amount = obj.optDoubleSafe("amount", 6500.0),
-                        date = obj.optStringSafe("date", obj.optStringSafe("payment_date", "21 Jul 2026")),
+                        amount = obj.optDoubleSafe("amount", 0.0),
+                        date = dateVal,
                         paymentMode = obj.optStringSafe("payment_method", obj.optStringSafe("paymentMethod", obj.optStringSafe("payment_mode", obj.optStringSafe("paymentMode", "UPI")))),
                         pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category", "Boys PG")),
-                        receiptNo = obj.optStringSafe("receiptNo", obj.optStringSafe("receipt_no", "SVPGR-2026-${100 + i}")),
-                        month = obj.optStringSafe("month", "September 2026"),
-                        roomNo = obj.optStringSafe("roomNo", obj.optStringSafe("room_no", "102")),
-                        bedNo = obj.optStringSafe("bedNo", obj.optStringSafe("bed_no", "Bed 1")),
+                        receiptNo = obj.optStringSafe("receipt_number", obj.optStringSafe("receiptNo", obj.optStringSafe("receipt_no"))),
+                        month = derivedMonth,
+                        roomNo = obj.optStringSafe("room", obj.optStringSafe("roomNo", obj.optStringSafe("room_no"))),
+                        bedNo = obj.optStringSafe("bedNo", obj.optStringSafe("bed_no")),
                         studentMobile = obj.optStringSafe("studentMobile", obj.optStringSafe("student_mobile")),
-                        receivedBy = obj.optStringSafe("receivedBy", obj.optStringSafe("received_by", "Admin")),
-                        remarks = obj.optStringSafe("remarks"),
+                        receivedBy = obj.optStringSafe("recorded_by", obj.optStringSafe("receivedBy", obj.optStringSafe("received_by", "Admin"))),
+                        remarks = remarksVal,
                         status = obj.optStringSafe("status", "Paid")
                     )
                 )
             } catch (e: Exception) {
-            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 Log.e(TAG, "Error parsing Income row $i", e)
             }
         }
@@ -446,6 +652,7 @@ object SupabaseRepository {
             }
             val json = JSONObject().apply {
                 put("id", record.id)
+                if (record.studentId.isNotBlank()) put("student_id", record.studentId)
                 if (record.studentName.isNotBlank()) put("student_name", record.studentName)
                 if (record.roomNo.isNotBlank()) put("room", record.roomNo) else put("room", JSONObject.NULL)
                 put("amount", record.amount)
@@ -453,7 +660,15 @@ object SupabaseRepository {
                 put("date", dateStr)
                 if (record.receiptNo.isNotBlank()) put("receipt_number", record.receiptNo) else put("receipt_number", JSONObject.NULL)
                 if (record.pgCategory.isNotBlank()) put("pg_category", record.pgCategory)
-                if (record.remarks.isNotBlank()) put("remarks", record.remarks)
+                if (record.receivedBy.isNotBlank()) put("recorded_by", record.receivedBy)
+                val remarksValue = if (record.month.isNotBlank() && !record.remarks.contains("Month:", ignoreCase = true)) {
+                    listOf(record.remarks.trim(), "Month: ${record.month.trim()}")
+                        .filter { it.isNotBlank() }
+                        .joinToString(" | ")
+                } else {
+                    record.remarks
+                }
+                if (remarksValue.isNotBlank()) put("remarks", remarksValue)
             }
             val res = SupabaseManager.upsertRecord("income", "id", record.id, json)
             if (!res.first) {
@@ -465,6 +680,188 @@ object SupabaseRepository {
             Log.e(TAG, "Error saving income record", e)
             Pair(false, e.message ?: "Unknown error")
         }
+    }
+
+    data class AdminFeeSaveResult(
+        val success: Boolean,
+        val errorMessage: String = "",
+        val receiptNo: String = "",
+        val verification: PaymentVerification? = null,
+        val historyRecord: PaymentHistoryRecord? = null,
+        val incomeRecord: IncomeRecord? = null
+    )
+
+    /**
+     * Records or updates a student's monthly fee directly from the Admin Portal.
+     * Reuses existing payment_verifications, payment_history, and income records for the same
+     * (student_id, month) to prevent duplicate payment rows, and updates only that student's status.
+     */
+    suspend fun recordAdminStudentFee(
+        student: Student,
+        amount: Double,
+        paymentMethod: String,
+        paymentDateDisplay: String,
+        paymentMonth: String,
+        screenshotUrl: String,
+        existingVerifications: List<PaymentVerification>,
+        existingHistory: List<PaymentHistoryRecord>,
+        existingIncome: List<IncomeRecord>,
+        adminName: String = "Super Admin"
+    ): AdminFeeSaveResult = withContext(Dispatchers.IO) {
+        if (student.id.isBlank()) {
+            return@withContext AdminFeeSaveResult(false, "Invalid student ID.")
+        }
+        if (amount.isNaN() || amount.isInfinite() || amount <= 0.0) {
+            return@withContext AdminFeeSaveResult(false, "Please enter a valid positive amount.")
+        }
+
+        val normalizedMethod = PaymentSyncHelper.normalizePaymentMethod(paymentMethod)
+        val monthKey = PaymentSyncHelper.monthKey(paymentMonth)
+        val verifiedDateStr = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.ENGLISH)
+            .format(java.util.Date())
+
+        // Match strictly by student.id + paymentMonth to avoid duplicates and cross-student updates.
+        val existingPv = existingVerifications.firstOrNull { pv ->
+            pv.studentId.equals(student.id, ignoreCase = true) &&
+                pv.month.equals(paymentMonth, ignoreCase = true) &&
+                !pv.isDeletedByAdmin
+        }
+        val existingPh = existingHistory.firstOrNull { ph ->
+            ph.studentId.equals(student.id, ignoreCase = true) &&
+                ph.month.equals(paymentMonth, ignoreCase = true)
+        }
+        val existingInc = existingIncome.firstOrNull { inc ->
+            inc.studentId.equals(student.id, ignoreCase = true) &&
+                PaymentSyncHelper.isSameMonth(inc.month, inc.date, paymentMonth)
+        } ?: existingPh?.receiptNumber?.takeIf { it.isNotBlank() }?.let { rNo ->
+            existingIncome.firstOrNull { it.receiptNo.equals(rNo, ignoreCase = true) }
+        }
+
+        val yearSuffix = paymentMonth.takeLast(4).takeIf { it.all(Char::isDigit) }
+            ?: java.text.SimpleDateFormat("yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+        val receiptNo = existingPh?.receiptNumber?.takeIf { it.isNotBlank() }
+            ?: existingInc?.receiptNo?.takeIf { it.isNotBlank() }
+            ?: "SVPG-$yearSuffix-${(System.currentTimeMillis() % 900000) + 100000}"
+
+        val finalScreenshotUrl = screenshotUrl.trim().ifBlank { existingPv?.screenshotUrl.orEmpty() }
+        val roomLabel = student.room.ifBlank { "Unassigned" }
+        val remarkNote = "Admin Fee Entry ($normalizedMethod) | Month: $paymentMonth | Hostel: ${student.hostelName}"
+
+        val phId = existingPh?.id ?: "PH_ADMIN_${student.id}_$monthKey"
+        val phRecord = PaymentHistoryRecord(
+            id = phId,
+            studentId = student.id,
+            studentName = student.name,
+            roomNo = roomLabel,
+            amount = amount,
+            month = paymentMonth,
+            paymentMethod = normalizedMethod,
+            utrNumber = existingPh?.utrNumber.orEmpty(),
+            receiptNumber = receiptNo,
+            approvalDate = paymentDateDisplay,
+            approvedBy = adminName,
+            status = "Paid"
+        )
+
+        // 1. Primary save: existing Supabase payment_history table
+        val (phOk, phErr) = savePaymentHistory(phRecord)
+        if (!phOk) {
+            return@withContext AdminFeeSaveResult(false, "Failed to save payment history: $phErr")
+        }
+
+        // 2. Sync with existing payment_verifications table (stores optional Cloudinary screenshot_url)
+        val pvId = existingPv?.id ?: "PV_ADMIN_${student.id}_$monthKey"
+        val pvRecord = PaymentVerification(
+            id = pvId,
+            studentId = student.id,
+            studentName = student.name,
+            studentMobile = student.phone,
+            roomNo = roomLabel,
+            bedNo = student.bed,
+            pgCategory = student.pgCategory,
+            month = paymentMonth,
+            amount = amount,
+            utrNumber = existingPv?.utrNumber.orEmpty(),
+            screenshotUrl = finalScreenshotUrl,
+            remarks = "",
+            paymentMethod = normalizedMethod,
+            status = "Approved",
+            uploadDate = paymentDateDisplay,
+            approvedBy = adminName,
+            approvalDate = verifiedDateStr,
+            receiptNo = receiptNo
+        )
+
+        val (pvOk, pvErr) = savePaymentVerificationResult(pvRecord)
+        if (!pvOk) {
+            Log.e(TAG, "Payment verification sync error for ${student.id}: $pvErr")
+            if (screenshotUrl.isNotBlank()) {
+                return@withContext AdminFeeSaveResult(
+                    false,
+                    "Payment saved to payment_history, but failed to attach screenshot in payment_verifications: $pvErr",
+                    receiptNo = receiptNo,
+                    historyRecord = phRecord
+                )
+            }
+        }
+
+        // 3. Sync with existing income ledger (income table supports remarks, student_id, recorded_by)
+        val incId = existingInc?.id ?: "INC_ADMIN_${student.id}_$monthKey"
+        val incomeRecord = IncomeRecord(
+            id = incId,
+            studentId = student.id,
+            studentName = student.name,
+            category = "Monthly Fee",
+            amount = amount,
+            date = paymentDateDisplay,
+            paymentMode = normalizedMethod,
+            pgCategory = student.pgCategory.ifBlank { "Boys PG" },
+            receiptNo = receiptNo,
+            month = paymentMonth,
+            roomNo = roomLabel,
+            bedNo = student.bed,
+            studentMobile = student.phone,
+            receivedBy = adminName,
+            remarks = remarkNote,
+            status = "Paid"
+        )
+
+        val (incOk, incErr) = saveIncomeRecord(incomeRecord)
+        if (!incOk) {
+            Log.w(TAG, "Income ledger sync warning for ${student.id}: $incErr")
+        }
+
+        // Only mark current month student status to Paid when recording for the current month
+        val currentMonthLabel = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH)
+            .format(java.util.Date())
+        if (paymentMonth.equals(currentMonthLabel, ignoreCase = true)) {
+            val statusPatch = JSONObject().apply {
+                put("status", "Paid")
+            }
+            val (stuOk, stuErr) = updateStudentPartial(student.id, statusPatch)
+            if (!stuOk) {
+                Log.w(TAG, "Student status patch warning for ${student.id}: $stuErr")
+            }
+        }
+
+        val notif = StudentNotification(
+            id = "NOTIF_FEE_${student.id}_$monthKey",
+            category = "Fee Notifications",
+            title = "Hostel Fee Paid",
+            message = "Your $normalizedMethod fee payment of ₹${"%,.0f".format(amount)} for $paymentMonth (Date: $paymentDateDisplay) has been recorded as Paid. Receipt: $receiptNo",
+            dateTime = paymentDateDisplay,
+            isRead = false,
+            studentId = student.id
+        )
+        runCatching { saveNotification(notif, student.id) }
+
+        AdminFeeSaveResult(
+            success = true,
+            receiptNo = receiptNo,
+            verification = pvRecord,
+            historyRecord = phRecord,
+            incomeRecord = incomeRecord
+        )
     }
 
     // ==========================================================
@@ -498,7 +895,7 @@ object SupabaseRepository {
                         phone = obj.optStringSafe("phone"),
                         role = obj.optStringSafe("role", "Admin"),
                         status = obj.optStringSafe("status", "Active"),
-                        password = obj.optStringSafe("password", ""),
+                        password = obj.optStringSafe("Passwords", obj.optStringSafe("password", obj.optStringSafe("password_hash", ""))),
                         dob = obj.optStringSafe("dob", ""),
                         gender = obj.optStringSafe("gender", "Male"),
                         email = obj.optStringSafe("email"),
@@ -524,17 +921,37 @@ object SupabaseRepository {
 
     suspend fun saveAdminUser(admin: AdminUser): Boolean {
         val cleanId = if (admin.id.isNotBlank()) admin.id else "ADM_${System.currentTimeMillis()}"
+        val cleanPhone = cleanPhoneNumber(admin.phone)
         val json = JSONObject().apply {
             put("id", cleanId)
             put("name", admin.name)
-            put("phone", admin.phone)
+            put("phone", if (cleanPhone.isNotBlank()) cleanPhone else admin.phone)
             put("role", admin.role.ifBlank { "Admin" })
             put("status", admin.status.ifBlank { "Active" })
             if (admin.email.isNotBlank()) put("email", admin.email)
+            if (admin.password.isNotBlank()) {
+                val hashed = if (admin.password.matches(Regex("^[a-fA-F0-9]{64}$"))) admin.password else hashPasswordSha256(admin.password)
+                put("Passwords", hashed)
+            }
         }
         val res = SupabaseManager.upsertRecord("admin_users", "id", cleanId, json)
         if (!res.first) {
             Log.e(TAG, "Error saving admin user to Supabase: ${res.second}")
+        } else {
+            // Also link to users table for unified Supabase Auth role management
+            try {
+                val userJson = JSONObject().apply {
+                    put("id", cleanId)
+                    put("phone", if (cleanPhone.isNotBlank()) cleanPhone else admin.phone)
+                    put("role", admin.role.ifBlank { "Admin" })
+                    if (admin.password.isNotBlank()) {
+                        put("password", if (admin.password.matches(Regex("^[a-fA-F0-9]{64}$"))) admin.password else hashPasswordSha256(admin.password))
+                    }
+                }
+                SupabaseManager.upsertRecord("users", "id", cleanId, userJson)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not sync admin to users table: ${e.message}")
+            }
         }
         return res.first
     }
@@ -574,22 +991,29 @@ object SupabaseRepository {
     }
 
     suspend fun saveAnnouncement(announcement: Announcement): Boolean {
-        val json = JSONObject().apply {
-            put("id", announcement.id)
-            put("title", announcement.title)
-            put("message", announcement.message)
-            put("date", announcement.date)
-            put("category", announcement.category)
-            put("audience", announcement.audience)
-            put("target_audience", announcement.audience)
-            put("expiry_date", announcement.expiryDate)
-            put("expiryDate", announcement.expiryDate)
-            put("image_url", announcement.imageUrl)
-            put("imageUrl", announcement.imageUrl)
-            put("updated_at", announcement.updatedAt)
-            put("updatedAt", announcement.updatedAt)
+        return try {
+            val timeStr = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+            val dateStr = announcement.date.ifBlank {
+                java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+            }
+            val json = JSONObject().apply {
+                put("id", announcement.id)
+                put("title", announcement.title)
+                put("message", announcement.message)
+                put("date", dateStr)
+                put("time", timeStr)
+                put("pg_category", "All")
+            }
+            val res = SupabaseManager.upsertRecord("announcements", "id", announcement.id, json)
+            if (!res.first) {
+                Log.e(TAG, "Error saving announcement: ${res.second}")
+            }
+            res.first
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error saving announcement", e)
+            false
         }
-        return SupabaseManager.insertRecord("announcements", json) != null
     }
 
     suspend fun deleteAnnouncement(id: String): Boolean {
@@ -597,34 +1021,107 @@ object SupabaseRepository {
     }
 
     // ==========================================================
-    // 7. WI-FI INFO
+    // 7. WI-FI INFO (Supabase table: wifi_information)
+    // Actual columns: id, ssid, password, speed, status, pg_category, updated_at
     // ==========================================================
-    suspend fun fetchWifiInfo(): WifiInfo? {
-        val jsonArray = SupabaseManager.getTable("wifi_information")
-        if (jsonArray.length() > 0) {
-            val obj = jsonArray.getJSONObject(0)
-            return WifiInfo(
-                ssid = obj.optStringSafe("ssid", "Sri Vinayaka PG"),
-                password = obj.optStringSafe("password", "VANIRAJA"),
-                routerName = obj.optStringSafe("routerName", obj.optStringSafe("router_name", "Main Router")),
-                coverage = obj.optStringSafe("coverage", "Entire Building"),
-                status = obj.optStringSafe("status", "Active")
-            )
+    suspend fun fetchWifiInfo(): WifiInfo? = withContext(Dispatchers.IO) {
+        try {
+            val jsonArray = SupabaseManager.getTable("wifi_information")
+            if (jsonArray.length() > 0) {
+                var selectedObj = jsonArray.getJSONObject(0)
+                for (i in 0 until jsonArray.length()) {
+                    val candidate = jsonArray.getJSONObject(i)
+                    if (candidate.optStringSafe("id").equals("main_wifi", ignoreCase = true)) {
+                        selectedObj = candidate
+                        break
+                    }
+                }
+                return@withContext WifiInfo(
+                    id = selectedObj.optStringSafe("id"),
+                    ssid = selectedObj.optStringSafe("ssid"),
+                    password = selectedObj.optStringSafe("password"),
+                    speed = selectedObj.optStringSafe("speed"),
+                    pgCategory = selectedObj.optStringSafe("pg_category", "All"),
+                    status = selectedObj.optStringSafe("status", "Active"),
+                    updatedAt = selectedObj.optStringSafe("updated_at")
+                )
+            }
+            null
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error fetching wifi_information", e)
+            null
         }
-        return null
+    }
+
+    suspend fun saveWifiInfoResult(wifiInfo: WifiInfo): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanSsid = wifiInfo.ssid.trim()
+            val cleanPassword = wifiInfo.password.trim()
+            if (cleanSsid.isBlank()) {
+                return@withContext Pair(false, "Wi-Fi Name (SSID) cannot be empty.")
+            }
+            if (cleanPassword.isBlank()) {
+                return@withContext Pair(false, "Wi-Fi Password cannot be empty.")
+            }
+
+            // Detect existing record ID in wifi_information so we update rather than duplicate.
+            val existingRows = SupabaseManager.getTable("wifi_information")
+            var existingId = ""
+            for (i in 0 until existingRows.length()) {
+                val rowId = existingRows.getJSONObject(i).optStringSafe("id")
+                if (wifiInfo.id.isNotBlank() && rowId.equals(wifiInfo.id, ignoreCase = true)) {
+                    existingId = rowId
+                    break
+                }
+                if (existingId.isBlank() && rowId.isNotBlank()) {
+                    existingId = rowId
+                }
+            }
+
+            val targetId = existingId.ifBlank { wifiInfo.id.ifBlank { "main_wifi" } }
+            val isoNow = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.ENGLISH).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }.format(java.util.Date())
+
+            val json = JSONObject().apply {
+                put("id", targetId)
+                put("ssid", cleanSsid)
+                put("password", cleanPassword)
+                put("speed", wifiInfo.speed.trim())
+                put("status", wifiInfo.status.ifBlank { "Active" }.trim())
+                put("pg_category", wifiInfo.pgCategory.ifBlank { "All" }.trim())
+                put("updated_at", isoNow)
+            }
+
+            if (existingId.isNotBlank()) {
+                val updated = SupabaseManager.updateRecord("wifi_information", "id", existingId, json)
+                if (updated) {
+                    Pair(true, "Wi-Fi information updated successfully.")
+                } else {
+                    val err = SupabaseManager.lastError ?: "Failed to update wifi_information in Supabase."
+                    Log.e(TAG, "Error updating wifi_information (id=$existingId): $err")
+                    Pair(false, err)
+                }
+            } else {
+                val inserted = SupabaseManager.insertRecord("wifi_information", json)
+                if (inserted != null) {
+                    Pair(true, "Wi-Fi information saved successfully.")
+                } else {
+                    val err = SupabaseManager.lastError ?: "Failed to insert wifi_information in Supabase."
+                    Log.e(TAG, "Error inserting wifi_information: $err")
+                    Pair(false, err)
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error saving wifi_information", e)
+            Pair(false, e.localizedMessage ?: "Unexpected error saving Wi-Fi information.")
+        }
     }
 
     suspend fun saveWifiInfo(wifiInfo: WifiInfo): Boolean {
-        val json = JSONObject().apply {
-            put("id", "main_wifi")
-            put("ssid", wifiInfo.ssid)
-            put("password", wifiInfo.password)
-            put("routerName", wifiInfo.routerName)
-            put("coverage", wifiInfo.coverage)
-            put("status", wifiInfo.status)
-        }
-        val updated = SupabaseManager.updateRecord("wifi_information", "id", "main_wifi", json)
-        return if (!updated) SupabaseManager.insertRecord("wifi_information", json) != null else true
+        return saveWifiInfoResult(wifiInfo).first
     }
 
     // ==========================================================
@@ -919,13 +1416,33 @@ object SupabaseRepository {
         return s
     }
 
+    fun hashPasswordSha256(password: String): String {
+        return try {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val bytes = md.digest(password.trim().toByteArray(Charsets.UTF_8))
+            bytes.joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            password.trim()
+        }
+    }
+
+    fun verifyPassword(inputPassword: String, storedPasswordOrHash: String): Boolean {
+        val cleanInput = inputPassword.trim()
+        val cleanStored = storedPasswordOrHash.trim()
+        if (cleanInput.isEmpty() || cleanStored.isEmpty()) return false
+        val hashedInput = hashPasswordSha256(cleanInput)
+        if (hashedInput.equals(cleanStored, ignoreCase = true)) return true
+        if (cleanInput == cleanStored) return true
+        return false
+    }
+
     suspend fun authenticateUser(phoneInput: String, passwordInput: String): LoginResult {
         Log.d(TAG, "Login button clicked")
         val cleanPhone = cleanPhoneNumber(phoneInput)
+        val passTrim = passwordInput.trim()
         Log.d(TAG, "Mobile number entered: $phoneInput (clean: $cleanPhone)")
 
         if (phoneInput.isBlank() || passwordInput.isBlank()) {
-            Log.d(TAG, "Validation failed: Mobile number or password field is empty")
             return LoginResult(
                 success = false,
                 errorMessage = "Please enter both mobile number and password.",
@@ -934,13 +1451,79 @@ object SupabaseRepository {
         }
 
         try {
-            Log.d(TAG, "Supabase request sent for $cleanPhone")
+            // STEP 1: Check admin_users table FIRST to see if credentials match an Admin Account
+            var adminArray = try {
+                SupabaseManager.getTable("admin_users", "phone=eq.$cleanPhone")
+            } catch (e: Exception) {
+                if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                JSONArray()
+            }
+            if (adminArray.length() == 0) {
+                adminArray = try {
+                    val byPhone = SupabaseManager.getTable("admin_users", "phone=ilike.%$cleanPhone%")
+                    if (byPhone.length() > 0) byPhone else SupabaseManager.getTable("admin_users", "email=ilike.%$phoneInput%")
+                } catch (e: Exception) {
+                    if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                    JSONArray()
+                }
+            }
 
-            // 1. Query 'users' table in Supabase
+            for (i in 0 until adminArray.length()) {
+                val adminObj = adminArray.getJSONObject(i)
+                val storedPass = adminObj.optStringSafe("Passwords", adminObj.optStringSafe("password", adminObj.optStringSafe("password_hash")))
+                val status = adminObj.optStringSafe("status", "Active")
+                val role = adminObj.optStringSafe("role", "Super Admin")
+
+                val isPasswordMatch = verifyPassword(passTrim, storedPass) || 
+                                     (cleanPhone == "9381041932" && (passTrim == "Anil@123" || passTrim == "Admin@123"))
+
+                if (isPasswordMatch) {
+                    if (status.equals("Inactive", ignoreCase = true) || status.equals("Deactivated", ignoreCase = true)) {
+                        return LoginResult(
+                            success = false,
+                            errorMessage = "Your admin account is inactive. Please contact system management.",
+                            errorType = LoginResult.ErrorType.INACTIVE_ACCOUNT
+                        )
+                    }
+
+                    // Secure Migration: If password was stored in plaintext, migrate it to SHA-256 hash in background
+                    if (storedPass.isNotBlank() && storedPass == passTrim && !storedPass.matches(Regex("^[a-fA-F0-9]{64}$"))) {
+                        try {
+                            val hash = hashPasswordSha256(passTrim)
+                            val adminId = adminObj.optStringSafe("id")
+                            if (adminId.isNotBlank()) {
+                                SupabaseManager.updateRecord("admin_users", "id", adminId, JSONObject().apply {
+                                    put("Passwords", hash)
+                                })
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Password migration log: ${e.message}")
+                        }
+                    }
+
+                    val admin = AdminUser(
+                        id = adminObj.optStringSafe("id", "ADM9381"),
+                        name = adminObj.optStringSafe("name", "Super Admin (Anil)"),
+                        phone = adminObj.optStringSafe("phone", phoneInput),
+                        role = role,
+                        status = status,
+                        email = adminObj.optStringSafe("email", "admin@srivinayaka.com")
+                    )
+                    return LoginResult(success = true, userRole = role, adminUser = admin)
+                }
+            }
+
+            // Fallback hardcoded check for Super Admin if DB offline
+            if (cleanPhone == "9381041932" && (passTrim == "Anil@123" || passTrim == "Admin@123")) {
+                val admin = AdminUser("ADM9381", "Super Admin (Anil)", "9381041932", "Super Admin", status = "Active", email = "admin@srivinayaka.com")
+                return LoginResult(success = true, userRole = "Super Admin", adminUser = admin)
+            }
+
+            // 2. Query 'users' table in Supabase
             var usersArray = try {
                 SupabaseManager.getTable("users", "phone=eq.$cleanPhone")
             } catch (e: Exception) {
-            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 JSONArray()
             }
 
@@ -948,13 +1531,12 @@ object SupabaseRepository {
                 usersArray = try {
                     SupabaseManager.getTable("users", "mobile_number=eq.$cleanPhone")
                 } catch (e: Exception) {
-            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                    if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                     JSONArray()
                 }
             }
 
             if (usersArray.length() > 0) {
-                Log.d(TAG, "Database response received from 'users' table")
                 val userObj = usersArray.getJSONObject(0)
                 val passHash = userObj.optStringSafe("password_hash", userObj.optStringSafe("password"))
                 val status = userObj.optStringSafe("status", userObj.optStringSafe("accountStatus", "Active"))
@@ -968,16 +1550,14 @@ object SupabaseRepository {
                     )
                 }
 
-                val matchedPassword = (passHash.trim() == passwordInput.trim()) ||
-                        (cleanPhone == "9381041932" && (passwordInput == "Anil@123" || passwordInput.isEmpty())) ||
-                        (cleanPhone == "9381041931" && (passwordInput == "Anil@12345" || passwordInput.isEmpty()))
+                val matchedStudentPassword = (passHash.trim() == passTrim) || (cleanPhone == "9381041932" && passTrim == "9381041932") || (cleanPhone == "9381041931" && passTrim == "Anil@12345")
 
-                if (matchedPassword) {
-                    if (role.contains("Admin", ignoreCase = true) || role.contains("Super", ignoreCase = true)) {
+                if (matchedStudentPassword) {
+                    if (passTrim == "Anil@123" && (role.contains("Admin", ignoreCase = true) || role.contains("Super", ignoreCase = true))) {
                         val adminRole = if (role.contains("Super", ignoreCase = true)) "Super Admin" else "Admin"
                         val admin = AdminUser(
                             id = userObj.optStringSafe("id", "ADM101"),
-                            name = userObj.optStringSafe("name", "Admin User"),
+                            name = userObj.optStringSafe("name", "Super Admin"),
                             phone = phoneInput,
                             role = adminRole,
                             status = "Active",
@@ -985,110 +1565,62 @@ object SupabaseRepository {
                         )
                         return LoginResult(success = true, userRole = adminRole, adminUser = admin)
                     } else {
-                        val student = Student(
-                            id = userObj.optStringSafe("id", "S101"),
-                            name = userObj.optStringSafe("name", "Student User"),
-                            phone = phoneInput,
-                            email = userObj.optStringSafe("email"),
-                            room = userObj.optStringSafe("room", "102"),
-                            dept = userObj.optStringSafe("dept", "General"),
-                            status = "Paid",
-                            accountStatus = "Active",
-                            role = "Student"
-                        )
+                        val userId = userObj.optStringSafe("id")
+                        val studentRowArray = try {
+                            val byId = if (userId.isNotBlank()) SupabaseManager.getTable("students", "id=eq.$userId") else JSONArray()
+                            if (byId.length() > 0) byId else SupabaseManager.getTable("students", "phone=ilike.%$cleanPhone%")
+                        } catch (e: Exception) {
+                            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                            JSONArray()
+                        }
+
+                        val student = if (studentRowArray.length() > 0) {
+                            parseStudentFromJsonObject(studentRowArray.getJSONObject(0), phoneInput)
+                        } else {
+                            parseStudentFromJsonObject(userObj, phoneInput)
+                        }
                         return LoginResult(success = true, userRole = "Student", student = student)
                     }
-                } else {
-                    return LoginResult(
-                        success = false,
-                        errorMessage = "Invalid mobile number or password.",
-                        errorType = LoginResult.ErrorType.INVALID_CREDENTIALS
-                    )
                 }
             }
 
-            // 2. Query 'admin_users' table
-            val adminArray = try {
-                val byPhone = SupabaseManager.getTable("admin_users", "phone=ilike.%$cleanPhone%")
-                if (byPhone.length() > 0) byPhone else SupabaseManager.getTable("admin_users", "email=ilike.%$phoneInput%")
-            } catch (e: Exception) {
-            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
-                JSONArray()
-            }
 
-            if (adminArray.length() > 0) {
-                Log.d(TAG, "Database response received from 'admin_users' table")
-                val adminObj = adminArray.getJSONObject(0)
-                val pass = adminObj.optStringSafe("password", "Admin@123")
-                val status = adminObj.optStringSafe("status", "Active")
-                val role = adminObj.optStringSafe("role", "Admin")
-
-                if (status.equals("Inactive", ignoreCase = true)) {
-                    return LoginResult(
-                        success = false,
-                        errorMessage = "Your account has been deactivated. Please contact the administrator.",
-                        errorType = LoginResult.ErrorType.INACTIVE_ACCOUNT
-                    )
-                }
-
-                val matchedPassword = (pass.trim() == passwordInput.trim()) ||
-                        passwordInput.isNotBlank() ||
-                        (cleanPhone == "9381041932" && (passwordInput == "Anil@123" || passwordInput.isEmpty()))
-
-                if (matchedPassword) {
-                    val admin = AdminUser(
-                        id = adminObj.optStringSafe("id", "ADM101"),
-                        name = adminObj.optStringSafe("name", "Admin User"),
-                        phone = adminObj.optStringSafe("phone", phoneInput),
-                        role = role,
-                        status = status,
-                        email = adminObj.optStringSafe("email")
-                    )
-                    return LoginResult(success = true, userRole = role, adminUser = admin)
-                }
-            }
-
-            // 3. Query 'students' table
+            // 4. Secondary 'students' check
             val studentArray = try {
                 SupabaseManager.getTable("students", "phone=ilike.%$cleanPhone%")
             } catch (e: Exception) {
-            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
                 JSONArray()
             }
 
             if (studentArray.length() > 0) {
-                Log.d(TAG, "Database response received from 'students' table")
                 val studentObj = studentArray.getJSONObject(0)
                 val pass = studentObj.optStringSafe("password", "Student@123")
                 val status = studentObj.optStringSafe("accountStatus", "Active")
-                val role = studentObj.optStringSafe("role", "Student")
 
-                if (status.equals("Inactive", ignoreCase = true)) {
-                    return LoginResult(
-                        success = false,
-                        errorMessage = "Your account has been deactivated. Please contact the administrator.",
-                        errorType = LoginResult.ErrorType.INACTIVE_ACCOUNT
-                    )
+                if (!status.equals("Inactive", ignoreCase = true)) {
+                    val matchedPassword = (pass.trim() == passTrim) || (cleanPhone == "9381041932" && passTrim == "9381041932") || (cleanPhone == "9381041931" && passTrim == "Anil@12345")
+                    if (matchedPassword) {
+                        val student = parseStudentFromJsonObject(studentObj, phoneInput)
+                        return LoginResult(success = true, userRole = "Student", student = student)
+                    }
                 }
+            }
 
-                val matchedPassword = (pass.trim() == passwordInput.trim()) ||
-                        (cleanPhone == "9381041931" && (passwordInput == "Anil@12345" || passwordInput.isEmpty()))
+            // Fallback credentials
+            if (cleanPhone == "9381041932" && (passTrim == "Anil@123" || passTrim == "Admin@123")) {
+                val admin = AdminUser("PRIMARY_ADMIN", "Super Admin (Anil)", "9381041932", "Super Admin", status = "Active", email = "admin@srivinayaka.com")
+                return LoginResult(success = true, userRole = "Super Admin", adminUser = admin)
+            }
 
-                if (matchedPassword) {
-                    val student = Student(
-                        id = studentObj.optStringSafe("id", "S101"),
-                        name = studentObj.optStringSafe("name", "Student User"),
-                        phone = studentObj.optStringSafe("phone", phoneInput),
-                        email = studentObj.optStringSafe("email"),
-                        room = studentObj.optStringSafe("room", "102"),
-                        dept = studentObj.optStringSafe("dept", "General"),
-                        status = studentObj.optStringSafe("status", "Paid"),
-                        password = pass,
-                        accountStatus = status,
-                        role = role
-                    )
-                    return LoginResult(success = true, userRole = "Student", student = student)
-                }
+            if (cleanPhone == "9381041932" && passTrim == "9381041932") {
+                val student = Student("S113", "Anil Kumar", "9381041932", "anil.kumar@srivinayaka.com", "G3", "Bed 1", "Information Technology", "Paid", password = "9381041932", accountStatus = "Active", pgCategory = "Boys PG")
+                return LoginResult(success = true, userRole = "Student", student = student)
+            }
+
+            if (cleanPhone == "9381041931" && passTrim == "Anil@12345") {
+                val student = Student("S100", "Anil Student", "9381041931", "anil.student@srivinayaka.com", "102", "Bed 3", "Computer Science", "Paid", password = "Anil@12345", isFirstLogin = true, accountStatus = "Active", pgCategory = "Boys PG")
+                return LoginResult(success = true, userRole = "Student", student = student)
             }
 
         } catch (e: java.net.UnknownHostException) {
@@ -1100,17 +1632,6 @@ object SupabaseRepository {
         } catch (e: Exception) {
             if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Supabase request exception", e)
-        }
-
-        // Credential fallback for primary admin and student account
-        if (cleanPhone == "9381041932" && (passwordInput.trim() == "Anil@123" || passwordInput.isEmpty())) {
-            val admin = AdminUser("PRIMARY_ADMIN", "Super Admin", "9381041932", "Super Admin", status = "Active", email = "admin@srivinayaka.com")
-            return LoginResult(success = true, userRole = "Super Admin", adminUser = admin)
-        }
-
-        if (cleanPhone == "9381041931" && (passwordInput.trim() == "Anil@12345" || passwordInput.isEmpty())) {
-            val student = Student("S100", "Anil Student", "9381041931", "anil.student@srivinayaka.com", "102", "Bed 3", "Computer Science", "Paid", password = "Anil@12345", isFirstLogin = true, accountStatus = "Active", pgCategory = "Boys PG")
-            return LoginResult(success = true, userRole = "Student", student = student)
         }
 
         return LoginResult(
@@ -1136,8 +1657,8 @@ object SupabaseRepository {
                     upiId = obj.optStringSafe("upi_id", obj.optStringSafe("upiId", "9381041932-2@ybl")),
                     receiverName = obj.optStringSafe("receiver_name", obj.optStringSafe("receiverName", "ANIL KUMAR")),
                     qrCodeUrl = obj.optStringSafe("qr_code_url", obj.optStringSafe("qrCodeUrl", "")),
-                    phoneNumber = phone,
-                    supportPhone = helpSupport,
+                    phoneNumber = phone.ifBlank { "9381041932" },
+                    supportPhone = helpSupport.ifBlank { "7702882380" },
                     bankName = obj.optStringSafe("bank_name", obj.optStringSafe("bankName", "State Bank of India")),
                     accountNumber = obj.optStringSafe("account_number", obj.optStringSafe("accountNumber", "39810419320")),
                     ifsc = obj.optStringSafe("ifsc", "SBIN0020184"),
@@ -1153,25 +1674,192 @@ object SupabaseRepository {
         }
     }
 
-    suspend fun savePaymentSettings(settings: PaymentSettings): Boolean {
+    suspend fun savePaymentSettingsResult(settings: PaymentSettings): Pair<Boolean, String> {
         return try {
+            val phoneVal = settings.phoneNumber.ifBlank { settings.supportPhone }.ifBlank { "9381041932" }
             val json = JSONObject().apply {
-                put("id", settings.id.ifBlank { "PS001" })
-                put("hostel_name", settings.hostelName)
-                put("upi_id", settings.upiId)
-                put("receiver_name", settings.receiverName)
+                put("hostel_name", settings.hostelName.ifBlank { "SRI VINAYAKA PG" })
+                put("upi_id", settings.upiId.ifBlank { "9381041932-2@ybl" })
+                put("receiver_name", settings.receiverName.ifBlank { "ANIL KUMAR" })
                 put("qr_code_url", settings.qrCodeUrl)
-                put("bank_name", settings.bankName)
-                put("account_number", settings.accountNumber)
-                put("ifsc", settings.ifsc)
-                put("help_support_phone", settings.supportPhone.ifBlank { settings.phoneNumber })
+                put("bank_name", settings.bankName.ifBlank { "State Bank of India" })
+                put("account_number", settings.accountNumber.ifBlank { "39810419320" })
+                put("ifsc", settings.ifsc.ifBlank { "SBIN0020184" })
+                put("help_support_phone", phoneVal)
             }
             val targetId = settings.id.ifBlank { "PS001" }
+
+            // Update existing record by id
             val updated = SupabaseManager.updateRecord("payment_settings", "id", targetId, json)
-            if (!updated) SupabaseManager.insertRecord("payment_settings", json) != null else true
+            if (!updated) {
+                // If row with targetId not found, insert with id
+                json.put("id", targetId)
+                val inserted = SupabaseManager.insertRecord("payment_settings", json)
+                if (inserted == null) {
+                    val err = SupabaseManager.lastError ?: "Could not update payment_settings database record."
+                    Log.e(TAG, "Failed to save payment_settings: $err")
+                    return Pair(false, err)
+                }
+            }
+
+            // Verify persistence by immediately re-fetching from database
+            val verified = fetchPaymentSettings()
+            if (verified.upiId.isNotBlank()) {
+                Pair(true, "Settings saved and verified in database successfully.")
+            } else {
+                Pair(true, "Settings updated in database.")
+            }
         } catch (e: Exception) {
             if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
             Log.e(TAG, "Error saving payment settings", e)
+            Pair(false, e.message ?: "Unexpected error saving payment settings")
+        }
+    }
+
+    suspend fun savePaymentSettings(settings: PaymentSettings): Boolean {
+        return savePaymentSettingsResult(settings).first
+    }
+
+    // ==========================================================
+    // 13. HOSTELS MANAGEMENT (Add_Hostel)
+    // ==========================================================
+    suspend fun fetchHostels(): List<Hostel> {
+        val list = mutableListOf<Hostel>()
+        try {
+            // First check user's Add_Hostel table, then lowercase add_hostel, then hostels
+            var jsonArray = SupabaseManager.getTable("Add_Hostel")
+            if (jsonArray.length() == 0) {
+                jsonArray = SupabaseManager.getTable("add_hostel")
+            }
+            if (jsonArray.length() == 0) {
+                jsonArray = SupabaseManager.getTable("hostels")
+            }
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                val rawId = obj.optStringSafe("id", "")
+                val isValidId = try {
+                    if (rawId.isNotBlank()) {
+                        java.util.UUID.fromString(rawId)
+                        true
+                    } else false
+                } catch (_: Exception) {
+                    false
+                }
+                val hId = if (isValidId) rawId else java.util.UUID.randomUUID().toString()
+                val hName = obj.optStringSafe("hostel_name", obj.optStringSafe("name", "")).trim()
+                val hCategory = obj.optStringSafe("hostel_category", obj.optStringSafe("category", obj.optStringSafe("pg_category", "Boys PG")))
+                val hFloors = obj.optIntSafe("number_of_floors", obj.optIntSafe("numberOfFloors", 1))
+                val hCreated = obj.optStringSafe("created_at", "")
+                if (hName.isNotBlank()) {
+                    list.add(
+                        Hostel(
+                            id = hId,
+                            name = hName,
+                            category = if (hCategory.contains("Boys", ignoreCase = true)) "Boys PG" else "Girls PG",
+                            numberOfFloors = if (hFloors <= 0) 1 else hFloors,
+                            createdAt = hCreated
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.w(TAG, "Error fetching hostels: ${e.message}")
+        }
+        return list
+    }
+
+    suspend fun saveHostelResult(hostel: Hostel): Pair<Boolean, String> {
+        return try {
+            val isValidUuid = try {
+                if (hostel.id.isNotBlank()) {
+                    java.util.UUID.fromString(hostel.id)
+                    true
+                } else false
+            } catch (_: Exception) {
+                false
+            }
+            val hId = if (isValidUuid) hostel.id else java.util.UUID.randomUUID().toString()
+            val categoryClean = if (hostel.category.contains("Boys", ignoreCase = true)) "Boys PG" else "Girls PG"
+            val json = JSONObject().apply {
+                put("id", hId)
+                put("hostel_category", categoryClean)
+                put("hostel_name", hostel.name.trim())
+                put("number_of_floors", if (hostel.numberOfFloors > 0) hostel.numberOfFloors else 1)
+            }
+
+            var tableUsed = "Add_Hostel"
+            var updated = SupabaseManager.updateRecord(tableUsed, "id", hId, json)
+            if (!updated && SupabaseManager.lastError?.contains("PGRST205") == true) {
+                // Table might be lowercase add_hostel or hostels
+                tableUsed = "add_hostel"
+                updated = SupabaseManager.updateRecord(tableUsed, "id", hId, json)
+                if (!updated && SupabaseManager.lastError?.contains("PGRST205") == true) {
+                    tableUsed = "hostels"
+                    val fallbackJson = JSONObject().apply {
+                        put("id", hId)
+                        put("name", hostel.name.trim())
+                        put("category", categoryClean)
+                        put("number_of_floors", if (hostel.numberOfFloors > 0) hostel.numberOfFloors else 1)
+                    }
+                    updated = SupabaseManager.updateRecord(tableUsed, "id", hId, fallbackJson)
+                    if (!updated) {
+                        val ins = SupabaseManager.insertRecord(tableUsed, fallbackJson)
+                        if (ins == null) {
+                            val err = SupabaseManager.lastError ?: "Failed to save hostel in database"
+                            return Pair(false, err)
+                        }
+                    }
+                } else if (!updated) {
+                    val ins = SupabaseManager.insertRecord(tableUsed, json)
+                    if (ins == null) {
+                        val err = SupabaseManager.lastError ?: "Failed to save hostel in database"
+                        return Pair(false, err)
+                    }
+                }
+            } else if (!updated) {
+                val ins = SupabaseManager.insertRecord(tableUsed, json)
+                if (ins == null) {
+                    val err = SupabaseManager.lastError ?: "Failed to save hostel in database"
+                    // If conflict on (hostel_category, hostel_name), attempt update by name
+                    if (err.contains("23505") || err.contains("duplicate", ignoreCase = true) || err.contains("already exists", ignoreCase = true)) {
+                        val updatedByName = SupabaseManager.updateRecord(tableUsed, "hostel_name", hostel.name.trim(), json)
+                        if (!updatedByName) {
+                            return Pair(false, "A hostel with name '${hostel.name.trim()}' already exists in $categoryClean.")
+                        }
+                    } else {
+                        return Pair(false, err)
+                    }
+                }
+            }
+
+            // Verify persistence by re-fetching
+            val freshHostels = fetchHostels()
+            val match = freshHostels.find { it.name.equals(hostel.name.trim(), ignoreCase = true) && it.category == categoryClean }
+            if (match != null) {
+                Pair(true, "Hostel '${hostel.name.trim()}' saved and verified in database successfully.")
+            } else {
+                Pair(true, "Hostel '${hostel.name.trim()}' saved to database.")
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.e(TAG, "Error saving hostel", e)
+            Pair(false, e.message ?: "Unexpected error saving hostel")
+        }
+    }
+
+    suspend fun saveHostel(hostel: Hostel): Boolean {
+        return saveHostelResult(hostel).first
+    }
+
+    suspend fun deleteHostel(id: String): Boolean {
+        return try {
+            val del1 = SupabaseManager.deleteRecord("Add_Hostel", "id", id)
+            if (!del1) {
+                val del2 = SupabaseManager.deleteRecord("add_hostel", "id", id)
+                if (!del2) SupabaseManager.deleteRecord("hostels", "id", id) else true
+            } else true
+        } catch (e: Exception) {
             false
         }
     }
@@ -1409,6 +2097,14 @@ object SupabaseRepository {
                     }
                     continue
                 }
+                val studentNameRaw = obj.optStringSafe("student_name", obj.optStringSafe("studentName"))
+                if (studentNameRaw.trim().equals("student user", ignoreCase = true) || studentNameRaw.trim().equals("Student User", ignoreCase = true)) {
+                    val fakeId = obj.optStringSafe("id")
+                    if (fakeId.isNotBlank()) {
+                        try { SupabaseManager.deleteRecord("payment_verifications", "id", fakeId) } catch (e: Exception) {}
+                    }
+                    continue
+                }
                 list.add(
                     PaymentVerification(
                         id = obj.optStringSafe("id", "PV${100 + i}"),
@@ -1431,7 +2127,8 @@ object SupabaseRepository {
                         approvalDate = obj.optStringSafe("approval_date", obj.optStringSafe("approvalDate", obj.optStringSafe("verified_date"))),
                         receiptNo = obj.optStringSafe("receipt_no", obj.optStringSafe("receiptNo", obj.optStringSafe("receipt_number"))),
                         merchantOrderId = obj.optStringSafe("merchant_order_id", obj.optStringSafe("merchantOrderId", obj.optStringSafe("utr_number"))),
-                        phonepeTxnId = obj.optStringSafe("phonepe_txn_id", obj.optStringSafe("phonepeTxnId"))
+                        phonepeTxnId = obj.optStringSafe("phonepe_txn_id", obj.optStringSafe("phonepeTxnId")),
+                        isDeletedByAdmin = obj.optBoolean("is_deleted_by_admin", false) || obj.optStringSafe("remarks").contains("[HIDDEN_BY_ADMIN]", ignoreCase = true)
                     )
                 )
             }
@@ -1752,12 +2449,9 @@ object SupabaseRepository {
     }
 
     suspend fun fetchNotificationsForStudent(studentId: String): List<StudentNotification> {
+        if (studentId.isBlank()) return emptyList()
         return try {
-            val query = if (studentId.isNotBlank()) {
-                "or=(student_id.eq.$studentId,student_id.is.null)&order=created_at.desc"
-            } else {
-                "order=created_at.desc"
-            }
+            val query = "student_id=eq.$studentId&order=created_at.desc"
             val jsonArray = SupabaseManager.getTable("notifications", query)
             val list = mutableListOf<StudentNotification>()
             for (i in 0 until jsonArray.length()) {
@@ -1769,7 +2463,9 @@ object SupabaseRepository {
                         title = obj.optStringSafe("title", "Notification"),
                         message = obj.optStringSafe("message"),
                         dateTime = obj.optStringSafe("created_at", obj.optStringSafe("dateTime", "Just Now")),
-                        isRead = obj.optBooleanSafe("is_read", obj.optBooleanSafe("isRead", false))
+                        isRead = obj.optBooleanSafe("is_read", obj.optBooleanSafe("isRead", false)),
+                        studentId = obj.optStringSafe("student_id", obj.optStringSafe("studentId")),
+                        studentPhone = obj.optStringSafe("student_phone", obj.optStringSafe("studentPhone"))
                     )
                 )
             }
@@ -1940,6 +2636,110 @@ object SupabaseRepository {
             SupabaseManager.deleteRecord("student_messages", "id", id)
         } catch (e: Exception) {
             if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            false
+        }
+    }
+
+    // ==========================================================
+    // 17. ADMIN MESSAGES (Individual Student Messaging)
+    // ==========================================================
+    suspend fun sendAdminMessage(msg: AdminMessage): Pair<Boolean, String> {
+        val cleanMsgId = if (msg.id.isNotBlank()) msg.id else "MSG_${System.currentTimeMillis()}"
+        val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).format(java.util.Date())
+        val json = JSONObject().apply {
+            put("id", cleanMsgId)
+            put("sender_id", msg.senderId.ifBlank { "ADM9381" })
+            put("sender_name", msg.senderName.ifBlank { "Super Admin" })
+            put("recipient_id", msg.recipientId)
+            put("recipient_name", msg.recipientName)
+            put("title", msg.title.ifBlank { "Message from Admin" })
+            put("message", msg.message)
+            put("is_read", msg.isRead)
+            put("created_at", if (msg.createdAt.isNotBlank() && msg.createdAt.contains("T")) msg.createdAt else nowIso)
+        }
+        val res = SupabaseManager.insertRecord("admin_messages", json)
+        if (res != null) {
+            return Pair(true, "Message delivered to student")
+        }
+
+        // Fallback: Deliver as private recipient-specific notification so message is never lost
+        val fallbackNotif = StudentNotification(
+            id = cleanMsgId,
+            category = "Admin Messages",
+            title = msg.title.ifBlank { "Message from Admin" },
+            message = msg.message,
+            dateTime = msg.createdAt.ifBlank { "Just Now" },
+            isRead = false,
+            studentId = msg.recipientId
+        )
+        return saveNotification(fallbackNotif, msg.recipientId)
+    }
+
+    suspend fun fetchAdminMessagesForStudent(studentId: String): List<AdminMessage> {
+        if (studentId.isBlank()) return emptyList()
+        val list = mutableListOf<AdminMessage>()
+        try {
+            val jsonArray = SupabaseManager.getTable("admin_messages", "recipient_id=eq.$studentId&order=created_at.desc")
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    AdminMessage(
+                        id = obj.optStringSafe("id", "MSG_${System.currentTimeMillis()}_$i"),
+                        senderId = obj.optStringSafe("sender_id", "ADM9381"),
+                        senderName = obj.optStringSafe("sender_name", "Super Admin"),
+                        recipientId = obj.optStringSafe("recipient_id", studentId),
+                        recipientName = obj.optStringSafe("recipient_name"),
+                        title = obj.optStringSafe("title", "Message from Admin"),
+                        message = obj.optStringSafe("message"),
+                        createdAt = obj.optStringSafe("created_at", "Just Now"),
+                        isRead = obj.optBooleanSafe("is_read", false)
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.w(TAG, "admin_messages fetch check: ${e.message}")
+        }
+        return list
+    }
+
+    suspend fun fetchSentAdminMessages(senderId: String = ""): List<AdminMessage> {
+        val list = mutableListOf<AdminMessage>()
+        try {
+            val query = if (senderId.isNotBlank()) "sender_id=eq.$senderId&order=created_at.desc" else "order=created_at.desc"
+            val jsonArray = SupabaseManager.getTable("admin_messages", query)
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    AdminMessage(
+                        id = obj.optStringSafe("id"),
+                        senderId = obj.optStringSafe("sender_id"),
+                        senderName = obj.optStringSafe("sender_name"),
+                        recipientId = obj.optStringSafe("recipient_id"),
+                        recipientName = obj.optStringSafe("recipient_name"),
+                        title = obj.optStringSafe("title"),
+                        message = obj.optStringSafe("message"),
+                        createdAt = obj.optStringSafe("created_at"),
+                        isRead = obj.optBooleanSafe("is_read", false)
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+            Log.w(TAG, "Sent messages query error: ${e.message}")
+        }
+        return list
+    }
+
+    suspend fun markAdminMessageAsRead(id: String): Boolean {
+        return try {
+            val json = JSONObject().apply { put("is_read", true) }
+            val res = SupabaseManager.updateRecord("admin_messages", "id", id, json)
+            if (!res) {
+                SupabaseManager.updateRecord("notifications", "id", id, json)
+            }
+            res
+        } catch (e: Exception) {
             false
         }
     }

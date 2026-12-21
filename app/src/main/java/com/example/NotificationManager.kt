@@ -102,7 +102,7 @@ object NotificationRepository {
         val list = mutableListOf<RemoteNotification>()
         try {
             val query = if (studentId.isNotBlank()) {
-                "or=(student_id.eq.$studentId,student_id.is.null)&order=created_at.desc"
+                "student_id=eq.$studentId&order=created_at.desc"
             } else {
                 "order=created_at.desc"
             }

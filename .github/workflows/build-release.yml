@@ -7,13 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Release version tag (e.g. v1.7)'
+        description: 'Release version tag matching version.json and app/build.gradle.kts (e.g. v2.4)'
         required: true
-        default: 'v1.7'
 
 jobs:
   build:
-    name: Build & Package Android APK
+    name: Build & Publish Signed Android Release APK
     runs-on: ubuntu-latest
 
     permissions:
@@ -22,6 +21,71 @@ jobs:
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
+
+      - name: Resolve & Validate Release Version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.version_tag }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RELEASE_TAG="$INPUT_TAG"
+          else
+            RELEASE_TAG="$REF_NAME"
+          fi
+
+          if ! echo "$RELEASE_TAG" | grep -Eq '^v[0-9]+(\.[0-9]+)*$'; then
+            echo "ERROR: Invalid release tag '$RELEASE_TAG'. Expected format like v2.4 or v2.4.1."
+            exit 1
+          fi
+
+          if [ ! -f version.json ]; then
+            echo "ERROR: Missing root version.json file."
+            exit 1
+          fi
+
+          MANIFEST_VERSION=$(python3 -c "import json; d=json.load(open('version.json')); print(str(d.get('versionName') or d.get('version') or '').lstrip('vV').strip())")
+          MANIFEST_CODE=$(python3 -c "import json; d=json.load(open('version.json')); print(int(d.get('latestVersionCode') or d.get('versionCode') or 0))")
+          MANIFEST_APK=$(python3 -c "import json; d=json.load(open('version.json')); print(str(d.get('apkFile') or '').strip())")
+          MANIFEST_URL=$(python3 -c "import json; d=json.load(open('version.json')); print(str(d.get('apkUrl') or '').strip())")
+          MANIFEST_NOTES=$(python3 -c "import json; d=json.load(open('version.json')); print(str(d.get('releaseNotes') or 'Bug fixes and improvements.').strip())")
+          TAG_VERSION="${RELEASE_TAG#v}"
+          EXPECTED_APK="SriVinayakaPG_${RELEASE_TAG}.apk"
+          EXPECTED_URL="https://github.com/Anil-Entrepreneur/sri-vinayaka-pg-app/releases/download/${RELEASE_TAG}/${EXPECTED_APK}"
+
+          if [ "$MANIFEST_VERSION" != "$TAG_VERSION" ]; then
+            echo "ERROR: version.json version ($MANIFEST_VERSION) does not match release tag ($TAG_VERSION)."
+            exit 1
+          fi
+
+          if [ "$MANIFEST_CODE" -le 0 ]; then
+            echo "ERROR: version.json must define a positive versionCode / latestVersionCode."
+            exit 1
+          fi
+
+          if [ -n "$MANIFEST_APK" ] && [ "$MANIFEST_APK" != "$EXPECTED_APK" ]; then
+            echo "ERROR: version.json apkFile ($MANIFEST_APK) does not match expected asset ($EXPECTED_APK)."
+            exit 1
+          fi
+
+          if [ -n "$MANIFEST_URL" ] && [ "$MANIFEST_URL" != "$EXPECTED_URL" ]; then
+            echo "ERROR: version.json apkUrl ($MANIFEST_URL) does not match expected URL ($EXPECTED_URL)."
+            exit 1
+          fi
+
+          GRADLE_VERSION=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          GRADLE_CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+
+          if [ "$GRADLE_VERSION" != "$TAG_VERSION" ] || [ "$GRADLE_CODE" != "$MANIFEST_CODE" ]; then
+            echo "ERROR: app/build.gradle.kts ($GRADLE_VERSION / $GRADLE_CODE) does not match version.json ($MANIFEST_VERSION / $MANIFEST_CODE)."
+            exit 1
+          fi
+
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=$MANIFEST_VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION_CODE=$MANIFEST_CODE" >> "$GITHUB_ENV"
+          echo "RELEASE_APK_NAME=$EXPECTED_APK" >> "$GITHUB_ENV"
+          echo "RELEASE_NOTES=$MANIFEST_NOTES" >> "$GITHUB_ENV"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -33,52 +97,90 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
 
       - name: Configure Environment Variables
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          echo "SUPABASE_URL=${{ secrets.SUPABASE_URL }}" >> .env
-          echo "SUPABASE_KEY=${{ secrets.SUPABASE_KEY }}" >> .env
-          echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> .env
+          {
+            echo "SUPABASE_URL=$SUPABASE_URL"
+            echo "SUPABASE_KEY=$SUPABASE_KEY"
+            echo "GEMINI_API_KEY=$GEMINI_API_KEY"
+          } > .env
 
-      - name: Configure Keystore
+      - name: Require & Configure Release Keystore
         env:
           RELEASE_KEY_BASE64: ${{ secrets.RELEASE_KEY_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$RELEASE_KEY_BASE64" ]; then
-            echo "$RELEASE_KEY_BASE64" | base64 -d > my-upload-key.jks
+          MISSING=""
+          [ -z "$RELEASE_KEY_BASE64" ] && MISSING="$MISSING RELEASE_KEY_BASE64"
+          [ -z "$STORE_PASSWORD" ] && MISSING="$MISSING STORE_PASSWORD"
+          [ -z "$KEY_PASSWORD" ] && MISSING="$MISSING KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "ERROR: Missing required GitHub Actions signing secret(s):$MISSING"
+            echo "Refusing to fall back to debug.keystore for an official GitHub Release."
+            exit 1
+          fi
+          echo "$RELEASE_KEY_BASE64" | base64 -d > my-upload-key.jks
+          if [ ! -s my-upload-key.jks ]; then
+            echo "ERROR: Decoded my-upload-key.jks is empty."
+            exit 1
           fi
 
-      - name: Build Release APK
+      - name: Build Signed Release APK
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew 2>/dev/null || true
-          gradle :app:assembleRelease --no-daemon
+          ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Prepare Release Artifacts
+      - name: Verify APK Signature, Package & Version
         run: |
           mkdir -p release-artifacts
-          APK_FILE=$(find app/build/outputs/apk/release/ -name "*.apk" | head -n 1)
+          APK_FILE=$(find app/build/outputs/apk/release/ -maxdepth 2 -name "*.apk" | head -n 1)
           if [ -z "$APK_FILE" ]; then
-            APK_FILE=$(find app/build/outputs/apk/debug/ -name "*.apk" | head -n 1)
+            echo "ERROR: No release APK found under app/build/outputs/apk/release/. Refusing to publish debug APK."
+            exit 1
           fi
-          cp "$APK_FILE" release-artifacts/student-app.apk
+
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_SDK_ROOT/build-tools/"* | sort -V | tail -n 1)
+          CERT_INFO=$("$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$APK_FILE")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "ERROR: Built APK is signed with Android Debug keystore. Refusing to publish as an official release."
+            exit 1
+          fi
+
+          BADGING=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_FILE" | head -n 1)
+          echo "$BADGING"
+          echo "$BADGING" | grep -q "name='com.aistudio.srivinayakapg.jfkqwe'"
+          echo "$BADGING" | grep -q "versionCode='${RELEASE_VERSION_CODE}'"
+          echo "$BADGING" | grep -q "versionName='${RELEASE_VERSION}'"
+
+          cp "$APK_FILE" "release-artifacts/${RELEASE_APK_NAME}"
           cp "$APK_FILE" release-artifacts/SriVinayakaPG_latest.apk
+          cp "$APK_FILE" release-artifacts/student-app.apk
           cp version.json release-artifacts/version.json
 
-      - name: Create GitHub Release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         with:
-          name: Sri Vinayaka PG ${{ github.ref_name || inputs.version_tag }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Sri Vinayaka PG ${{ env.RELEASE_TAG }} (Build ${{ env.RELEASE_VERSION_CODE }})
           body: |
-            ### Sri Vinayaka PG - Android App Release
-            - Automatic in-app update checking
-            - Direct APK distribution for students
-            - Student admission form & PDF receipts
-            - Live Supabase persistence & payment tracking
+            ### Sri Vinayaka PG ${{ env.RELEASE_TAG }} (versionCode: ${{ env.RELEASE_VERSION_CODE }})
+            ${{ env.RELEASE_NOTES }}
+
+            - Official APK asset: `${{ env.RELEASE_APK_NAME }}`
+            - Repository: `https://github.com/Anil-Entrepreneur/sri-vinayaka-pg-app`
           draft: false
           prerelease: false
           files: |
-            release-artifacts/student-app.apk
+            release-artifacts/${{ env.RELEASE_APK_NAME }}
             release-artifacts/SriVinayakaPG_latest.apk
+            release-artifacts/student-app.apk
             release-artifacts/version.json

@@ -29,8 +29,12 @@ object SupabaseManager {
         while (keys.hasNext()) {
             val key = keys.next()
             val value = this.get(key)
-            val snakeKey = key.replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase()
-            newObj.put(snakeKey, value)
+            if (key == "Hostel_Name") {
+                newObj.put("Hostel_Name", value)
+            } else {
+                val snakeKey = key.replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase()
+                newObj.put(snakeKey, value)
+            }
         }
         return newObj
     }
@@ -108,7 +112,7 @@ object SupabaseManager {
     }
 
     suspend fun upsertRecord(tableName: String, filterColumn: String, filterValue: String, jsonObject: JSONObject): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val snakeColumn = filterColumn.replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase()
+        val snakeColumn = if (filterColumn == "Hostel_Name") "Hostel_Name" else filterColumn.replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase()
         val snakeJson = jsonObject.toSnakeCaseKeys()
         
         val inserted = doInsert(tableName, snakeJson)
@@ -225,7 +229,7 @@ object SupabaseManager {
     }
 
     suspend fun updateRecord(tableName: String, filterColumn: String, filterValue: String, jsonObject: JSONObject): Boolean = withContext(Dispatchers.IO) {
-        val snakeColumn = filterColumn.replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase()
+        val snakeColumn = if (filterColumn == "Hostel_Name") "Hostel_Name" else filterColumn.replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase()
         val snakeJson = jsonObject.toSnakeCaseKeys()
         doUpdate(tableName, snakeColumn, filterValue, snakeJson)
     }

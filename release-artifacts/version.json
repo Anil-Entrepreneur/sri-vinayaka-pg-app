@@ -1,8 +1,13 @@
 {
-  "version": "1.8",
-  "versionCode": 9,
-  "apkFile": "SriVinayakaPG_v1.8.apk",
-  "localApkPath": "release-apk/SriVinayakaPG_v1.8.apk",
-  "releaseApkPath": "release-apk/SriVinayakaPG_v1.8_release.apk",
-  "releaseNotes": "v1.8: Creator identity attribution ('Created by Anil Kumar'), live Help & Support contact directory connected to Supabase public.help_support_contacts with multi-contact support, direct Call/WhatsApp actions, persistent Supabase notifications center, and real-time UPI and Bank payment settings integration."
+  "version": "2.4",
+  "versionName": "2.4",
+  "versionCode": 18,
+  "latestVersionCode": 18,
+  "minimumSupportedVersionCode": 1,
+  "apkFile": "SriVinayakaPG_v2.4.apk",
+  "apkUrl": "https://github.com/Anil-Entrepreneur/sri-vinayaka-pg-app/releases/download/v2.4/SriVinayakaPG_v2.4.apk",
+  "localApkPath": "release-apk/SriVinayakaPG_v2.4.apk",
+  "releaseApkPath": "release-apk/SriVinayakaPG_v2.4_release.apk",
+  "previousApkPath": "release-apk/SriVinayakaPG_v2.3.apk",
+  "releaseNotes": "v2.4 (Build 18): Fixed GitHub update repository to Anil-Entrepreneur/sri-vinayaka-pg-app; Added official APK asset validation and missing-APK error handling; Connected Admin Wi-Fi Management to Supabase wifi_information; Improved Add Fees payment saving."
 }

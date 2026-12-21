@@ -9,17 +9,19 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -28,7 +30,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -39,54 +40,196 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
+sealed class UpdateCheckResult {
+    data class UpdateAvailable(val config: AppUpdateConfig) : UpdateCheckResult()
+    data class MissingApkAsset(val versionName: String, val message: String) : UpdateCheckResult()
+    data class UpToDate(val latestVersionName: String = "", val latestVersionCode: Int = 0) : UpdateCheckResult()
+    data class Unavailable(val reason: String) : UpdateCheckResult()
+}
+
 data class AppUpdateConfig(
     val latestVersionCode: Int,
     val minimumSupportedVersionCode: Int,
     val versionName: String,
     val apkUrl: String,
     val releaseNotes: String,
+    val releasePageUrl: String = "",
     val isMandatory: Boolean = false,
     val latestVersion: String = versionName,
     val minimumVersion: String = versionName,
     val updateRequired: Boolean = isMandatory,
-    val downloadUrl: String = apkUrl
+    val downloadUrl: String = apkUrl,
+    val source: String = "github_release",
+    val apkFileName: String = ""
 )
 
 object AppUpdateManager {
 
-    private const val GITHUB_VERSION_URL = "https://raw.githubusercontent.com/anilkumargosala123/srivinayakapg/main/version.json"
-    private const val SUPABASE_VERSION_URL = "https://cedclsdnppmfrvhszxll.supabase.co/storage/v1/object/public/updates/version.json"
-    private const val FALLBACK_APK_URL = "https://cedclsdnppmfrvhszxll.supabase.co/storage/v1/object/public/updates/SriVinayakaPG.apk"
+    internal const val GITHUB_OWNER = "Anil-Entrepreneur"
+    internal const val GITHUB_REPO = "sri-vinayaka-pg-app"
+    internal const val GITHUB_REPO_API_URL =
+        "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO"
+    internal const val GITHUB_RELEASES_LATEST_URL =
+        "$GITHUB_REPO_API_URL/releases/latest"
+    internal const val GITHUB_VERSION_URL =
+        "https://raw.githubusercontent.com/$GITHUB_OWNER/$GITHUB_REPO/main/version.json"
+    internal const val GITHUB_RELEASES_PAGE_URL =
+        "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+    private const val SUPABASE_VERSION_URL =
+        "https://cedclsdnppmfrvhszxll.supabase.co/storage/v1/object/public/updates/version.json"
+
+    private const val PREFS_NAME = "app_update_prefs"
+    private const val KEY_DISMISSED_KEY = "dismissed_release_key"
+
+    private val TRUSTED_HOSTS = setOf(
+        "github.com",
+        "www.github.com",
+        "api.github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+        "cedclsdnppmfrvhszxll.supabase.co"
+    )
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
 
     /**
-     * Checks if installed version code is older than target latest version code.
+     * Validates that an external URL uses HTTPS and points to a trusted release host.
      */
-    fun shouldPromptUpdate(config: AppUpdateConfig, currentVersionCode: Int = BuildConfig.VERSION_CODE): Boolean {
-        return currentVersionCode < config.latestVersionCode
+    fun isTrustedHttpsUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return false
+        return try {
+            val uri = java.net.URI(trimmed)
+            val scheme = uri.scheme?.lowercase() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            scheme == "https" && (TRUSTED_HOSTS.contains(host) || host.endsWith(".githubusercontent.com"))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Validates that a GitHub URL points strictly to the official Sri Vinayaka PG repository.
+     */
+    internal fun isOfficialRepoUrl(rawUrl: String): Boolean {
+        if (!isTrustedHttpsUrl(rawUrl)) return false
+        return try {
+            val uri = java.net.URI(rawUrl.trim())
+            val host = uri.host?.lowercase() ?: return false
+            val path = uri.path?.lowercase() ?: ""
+            val expectedSlug = "/$GITHUB_OWNER/$GITHUB_REPO".lowercase()
+            when (host) {
+                "github.com", "www.github.com", "raw.githubusercontent.com" ->
+                    path == expectedSlug || path.startsWith("$expectedSlug/")
+                "api.github.com" ->
+                    path == "/repos$expectedSlug" || path.startsWith("/repos$expectedSlug/")
+                else -> host.endsWith(".githubusercontent.com")
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Verifies a candidate URL looks like an actual HTTPS APK download from a trusted host.
+     */
+    internal fun isValidApkDownloadUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (!isTrustedHttpsUrl(trimmed)) return false
+        val path = try {
+            java.net.URI(trimmed).path?.lowercase() ?: ""
+        } catch (_: Exception) {
+            return false
+        }
+        if (!path.endsWith(".apk")) return false
+        val host = try {
+            java.net.URI(trimmed).host?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        return if (host == "github.com" || host == "www.github.com" || host == "api.github.com" || host == "raw.githubusercontent.com") {
+            isOfficialRepoUrl(trimmed)
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Unique key for tracking dismissed update notifications without hardcoding versions.
+     */
+    fun releaseIdentifier(config: AppUpdateConfig): String {
+        val cleanName = config.versionName.trim().removePrefix("v").removePrefix("V")
+        return "${cleanName}_${config.latestVersionCode}"
+    }
+
+    fun wasReleaseDismissed(context: Context, config: AppUpdateConfig): Boolean {
+        if (config.isMandatory) return false
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val dismissed = prefs.getString(KEY_DISMISSED_KEY, null)
+        return dismissed == releaseIdentifier(config)
+    }
+
+    fun markReleaseDismissed(context: Context, config: AppUpdateConfig) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_DISMISSED_KEY, releaseIdentifier(config)).apply()
+    }
+
+    /**
+     * Checks whether the remote release is strictly newer than the installed app version.
+     * Uses both versionCode and semantic versionName comparison; never prompts on equal/older versions.
+     */
+    fun shouldPromptUpdate(
+        config: AppUpdateConfig,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE,
+        currentVersionName: String = BuildConfig.VERSION_NAME
+    ): Boolean {
+        val hasValidCode = config.latestVersionCode > 0
+        val hasValidName = config.versionName.isNotBlank() && parseVersionParts(config.versionName).isNotEmpty()
+        if (!hasValidCode && !hasValidName) return false
+
+        val isCodeNewer = hasValidCode && currentVersionCode < config.latestVersionCode
+        val isNameNewer = hasValidName && isOlderVersion(currentVersionName, config.versionName)
+
+        // If remote provides a versionCode equal or lower than installed, only treat as newer if semver is strictly higher.
+        return isCodeNewer || isNameNewer
     }
 
     /**
      * Checks if the update is strictly mandatory based on minimumSupportedVersionCode.
      */
-    fun isMandatoryUpdate(config: AppUpdateConfig, currentVersionCode: Int = BuildConfig.VERSION_CODE): Boolean {
-        return currentVersionCode < config.minimumSupportedVersionCode
+    fun isMandatoryUpdate(
+        config: AppUpdateConfig,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE
+    ): Boolean {
+        return config.minimumSupportedVersionCode > 1 && currentVersionCode < config.minimumSupportedVersionCode
     }
 
     /**
-     * Parse semver string e.g. "1.5.0" into numeric list [1, 5, 0]
+     * Parse semver string e.g. "v2.3.1" into numeric list [2, 3, 1].
      */
     fun parseVersionParts(version: String): List<Int> {
-        return version.replace(Regex("[^0-9.]"), "")
+        return version.trim()
+            .removePrefix("v")
+            .removePrefix("V")
+            .replace(Regex("[^0-9.]"), "")
             .split(".")
+            .filter { it.isNotBlank() }
             .mapNotNull { it.toIntOrNull() }
     }
 
     /**
-     * Returns true if [installedVersion] is strictly older than [targetVersion]
+     * Returns true if [installedVersion] is strictly older than [targetVersion].
      */
     fun isOlderVersion(installedVersion: String, targetVersion: String): Boolean {
         val installedParts = parseVersionParts(installedVersion)
         val targetParts = parseVersionParts(targetVersion)
+        if (installedParts.isEmpty() || targetParts.isEmpty()) return false
 
         val maxLen = maxOf(installedParts.size, targetParts.size)
         for (i in 0 until maxLen) {
@@ -99,66 +242,434 @@ object AppUpdateManager {
     }
 
     /**
-     * Checks remote server for version update config JSON.
-     * Tries GitHub releases manifest first, then falls back to Supabase Storage.
+     * Extracts optional build / versionCode integer from release notes or title text.
      */
-    suspend fun checkRemoteUpdateConfig(): AppUpdateConfig? = withContext(Dispatchers.IO) {
-        val endpoints = listOf(GITHUB_VERSION_URL, SUPABASE_VERSION_URL)
-        val client = OkHttpClient.Builder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .build()
-
-        for (endpoint in endpoints) {
-            try {
-                val request = Request.Builder()
-                    .url(endpoint)
-                    .get()
-                    .build()
-
-                val response = client.newCall(request).execute()
-                if (response.isSuccessful) {
-                    val bodyStr = response.body?.string().orEmpty()
-                    if (bodyStr.isNotBlank()) {
-                        val json = JSONObject(bodyStr)
-                        val latestCode = json.optInt("latestVersionCode", json.optInt("latest_version_code", 0))
-                        val minCode = json.optInt("minimumSupportedVersionCode", json.optInt("minimum_supported_version_code", 1))
-                        val vName = json.optString("versionName", json.optString("latestVersion", "1.7"))
-                        val apk = json.optString("apkUrl", json.optString("downloadUrl", FALLBACK_APK_URL))
-                        val notes = json.optString("releaseNotes", "Bug fixes, performance improvements & new features.")
-                        val curCode = BuildConfig.VERSION_CODE
-                        val mandatory = curCode < minCode
-
-                        return@withContext AppUpdateConfig(
-                            latestVersionCode = if (latestCode > 0) latestCode else 8,
-                            minimumSupportedVersionCode = minCode,
-                            versionName = vName,
-                            apkUrl = apk,
-                            releaseNotes = notes,
-                            isMandatory = mandatory,
-                            latestVersion = vName,
-                            minimumVersion = vName,
-                            updateRequired = mandatory || (curCode < latestCode),
-                            downloadUrl = apk
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                // Try next endpoint
-            }
+    internal fun extractVersionCodeFromText(text: String): Int {
+        if (text.isBlank()) return 0
+        val patterns = listOf(
+            Regex("""version[_\s-]?code\s*[:=]\s*(\d+)""", RegexOption.IGNORE_CASE),
+            Regex("""\bbuild\s*[:#]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            val match = regex.find(text)
+            val parsed = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            if (parsed > 0) return parsed
         }
-        // Graceful offline fallback
-        null
+        return 0
     }
 
     /**
-     * Downloads APK file securely with progress callbacks
+     * Cleans markdown formatting for concise display in the update dialog.
+     */
+    internal fun formatReleaseNotes(rawNotes: String): String {
+        return rawNotes
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .map { line ->
+                line.replace(Regex("^#{1,6}\\s+"), "")
+                    .replace(Regex("^[-*]\\s+"), "• ")
+            }
+            .take(8)
+            .joinToString("\n")
+            .take(420)
+    }
+
+    /**
+     * Selects the official Sri Vinayaka PG APK asset from a GitHub release's `assets` array.
+     * Rejects unrelated APKs, wrong-repository URLs, and download URLs pointing to older release tags.
+     */
+    internal fun selectOfficialApkAsset(
+        assets: org.json.JSONArray?,
+        releaseTag: String,
+        releaseVersionName: String,
+        preferredApkFile: String = ""
+    ): Pair<String, String>? {
+        if (assets == null || assets.length() == 0) return null
+
+        val normalizedTag = releaseTag.trim().removePrefix("v").removePrefix("V").lowercase()
+        val normalizedVersion = releaseVersionName.trim().removePrefix("v").removePrefix("V").lowercase()
+        val normalizedPreferred = preferredApkFile.trim().lowercase()
+        val downloadTagRegex = Regex("""/releases/download/([^/]+)/""", RegexOption.IGNORE_CASE)
+
+        var bestPriority = 0
+        var bestPair: Pair<String, String>? = null
+
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "").trim()
+            val url = asset.optString("browser_download_url", "").trim()
+            val lowerName = name.lowercase()
+
+            if (!lowerName.endsWith(".apk")) continue
+            if (!isValidApkDownloadUrl(url)) continue
+            if (lowerName.contains("debug") || lowerName.contains("unsigned")) continue
+
+            // Reject asset URLs that reference a different (e.g. outdated) release tag.
+            val urlTagMatch = downloadTagRegex.find(url)
+            if (urlTagMatch != null && normalizedTag.isNotBlank()) {
+                val urlTag = urlTagMatch.groupValues[1].trim().removePrefix("v").removePrefix("V").lowercase()
+                if (urlTag != normalizedTag) continue
+            }
+
+            val isOfficialBrand = lowerName.contains("srivinayakapg") ||
+                lowerName.contains("sri-vinayaka-pg") ||
+                lowerName.contains("sri_vinayaka_pg")
+            val hasCurrentVersion = normalizedVersion.isNotBlank() && lowerName.contains(normalizedVersion)
+
+            val priority = when {
+                normalizedPreferred.isNotBlank() && lowerName == normalizedPreferred -> 5
+                isOfficialBrand && hasCurrentVersion -> 4
+                isOfficialBrand && !lowerName.contains("latest") -> 3
+                isOfficialBrand && lowerName.contains("latest") -> 2
+                lowerName == "student-app.apk" -> 1
+                else -> 0 // Ignore unrelated APKs
+            }
+
+            if (priority > bestPriority) {
+                bestPriority = priority
+                bestPair = Pair(name, url)
+            }
+        }
+
+        return bestPair
+    }
+
+    /**
+     * Checks whether a version manifest matches the given release tag/version.
+     */
+    private fun versionsMatch(v1: String, v2: String): Boolean {
+        val p1 = parseVersionParts(v1)
+        val p2 = parseVersionParts(v2)
+        if (p1.isEmpty() || p2.isEmpty()) return false
+        val maxLen = maxOf(p1.size, p2.size)
+        for (i in 0 until maxLen) {
+            if (p1.getOrElse(i) { 0 } != p2.getOrElse(i) { 0 }) return false
+        }
+        return true
+    }
+
+    /**
+     * Inspects a GitHub Releases API JSON payload (`/releases/latest`) and returns a typed result.
+     * Never falls back to an HTML release page or unrelated APK when the official APK asset is missing.
+     */
+    internal fun inspectGitHubReleaseJson(
+        bodyStr: String,
+        versionManifestOverride: AppUpdateConfig? = null,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE,
+        currentVersionName: String = BuildConfig.VERSION_NAME
+    ): UpdateCheckResult {
+        if (bodyStr.isBlank()) return UpdateCheckResult.Unavailable("Empty GitHub release response.")
+        return try {
+            val json = JSONObject(bodyStr)
+            if (json.optBoolean("draft", false) || json.optBoolean("prerelease", false)) {
+                return UpdateCheckResult.Unavailable("Latest release is a draft or prerelease.")
+            }
+
+            val rawTag = json.optString("tag_name", "").trim()
+            val releaseName = json.optString("name", "").trim()
+            val rawBody = json.optString("body", "").trim()
+            val htmlUrl = json.optString("html_url", "").trim()
+
+            val parsedTagVersion = rawTag.removePrefix("v").removePrefix("V").trim()
+            val usableManifest = versionManifestOverride?.takeIf { manifest ->
+                parsedTagVersion.isBlank() ||
+                    manifest.versionName.isBlank() ||
+                    versionsMatch(manifest.versionName, parsedTagVersion)
+            }
+
+            val versionName = parsedTagVersion.takeIf { parseVersionParts(it).isNotEmpty() }
+                ?: usableManifest?.versionName?.takeIf { it.isNotBlank() }
+                ?: ""
+
+            val extractedCode = usableManifest?.latestVersionCode?.takeIf { it > 0 }
+                ?: extractVersionCodeFromText("$releaseName\n$rawBody")
+
+            if (versionName.isBlank() && extractedCode <= 0) {
+                return UpdateCheckResult.Unavailable("Latest release is missing valid version metadata.")
+            }
+
+            val minCode = usableManifest?.minimumSupportedVersionCode ?: 1
+            val mandatory = minCode > 1 && currentVersionCode < minCode
+            val displayVersion = versionName.ifBlank { rawTag }
+            val notes = formatReleaseNotes(
+                rawBody.ifBlank { usableManifest?.releaseNotes.orEmpty() }
+            ).ifBlank { "Bug fixes, improvements, and latest updates." }
+
+            val candidateConfig = AppUpdateConfig(
+                latestVersionCode = extractedCode,
+                minimumSupportedVersionCode = minCode,
+                versionName = displayVersion,
+                apkUrl = "",
+                releasePageUrl = if (isOfficialRepoUrl(htmlUrl)) htmlUrl else GITHUB_RELEASES_PAGE_URL,
+                releaseNotes = notes,
+                isMandatory = mandatory,
+                latestVersion = displayVersion,
+                minimumVersion = displayVersion,
+                updateRequired = mandatory || (extractedCode > 0 && currentVersionCode < extractedCode),
+                downloadUrl = "",
+                source = "github_release"
+            )
+
+            val isNewer = shouldPromptUpdate(candidateConfig, currentVersionCode, currentVersionName)
+            val officialApk = selectOfficialApkAsset(
+                assets = json.optJSONArray("assets"),
+                releaseTag = rawTag,
+                releaseVersionName = displayVersion,
+                preferredApkFile = usableManifest?.apkFileName.orEmpty()
+            )
+
+            if (!isNewer) {
+                return UpdateCheckResult.UpToDate(
+                    latestVersionName = displayVersion,
+                    latestVersionCode = extractedCode
+                )
+            }
+
+            if (officialApk == null) {
+                return UpdateCheckResult.MissingApkAsset(
+                    versionName = displayVersion,
+                    message = "Update v$displayVersion is published on GitHub, but no official Sri Vinayaka PG APK asset is attached."
+                )
+            }
+
+            UpdateCheckResult.UpdateAvailable(
+                candidateConfig.copy(
+                    apkUrl = officialApk.second,
+                    downloadUrl = officialApk.second,
+                    apkFileName = officialApk.first
+                )
+            )
+        } catch (_: Exception) {
+            UpdateCheckResult.Unavailable("Failed to parse GitHub release metadata.")
+        }
+    }
+
+    /**
+     * Parses a GitHub Releases API JSON payload (`/releases/latest`).
+     * Returns null when the latest release is missing an official APK asset, is draft/prerelease, or is invalid.
+     */
+    internal fun parseGitHubReleaseJson(
+        bodyStr: String,
+        versionManifestOverride: AppUpdateConfig? = null,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE,
+        currentVersionName: String = BuildConfig.VERSION_NAME
+    ): AppUpdateConfig? {
+        return when (
+            val result = inspectGitHubReleaseJson(
+                bodyStr = bodyStr,
+                versionManifestOverride = versionManifestOverride,
+                currentVersionCode = currentVersionCode,
+                currentVersionName = currentVersionName
+            )
+        ) {
+            is UpdateCheckResult.UpdateAvailable -> result.config
+            else -> null
+        }
+    }
+
+    /**
+     * Parses a `version.json` manifest supporting both legacy keys (`latestVersionCode`, `versionName`, `apkUrl`)
+     * and repository keys (`version`, `versionCode`, `apkFile`, `releaseNotes`).
+     */
+    internal fun parseVersionManifestJson(
+        bodyStr: String,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE
+    ): AppUpdateConfig? {
+        if (bodyStr.isBlank()) return null
+        return try {
+            val json = JSONObject(bodyStr)
+            val latestCode = when {
+                json.optInt("latestVersionCode", 0) > 0 -> json.optInt("latestVersionCode", 0)
+                json.optInt("latest_version_code", 0) > 0 -> json.optInt("latest_version_code", 0)
+                json.optInt("versionCode", 0) > 0 -> json.optInt("versionCode", 0)
+                json.optInt("version_code", 0) > 0 -> json.optInt("version_code", 0)
+                else -> 0
+            }
+            val minCode = json.optInt(
+                "minimumSupportedVersionCode",
+                json.optInt("minimum_supported_version_code", 1)
+            ).coerceAtLeast(1)
+
+            val vName = sequenceOf(
+                json.optString("versionName", ""),
+                json.optString("latestVersion", ""),
+                json.optString("version", "")
+            ).map { it.trim().removePrefix("v").removePrefix("V") }
+                .firstOrNull { it.isNotBlank() && parseVersionParts(it).isNotEmpty() }
+                .orEmpty()
+
+            if (vName.isBlank() && latestCode <= 0) return null
+
+            val apkFileName = json.optString("apkFile", "").trim()
+
+            val directApkUrl = sequenceOf(
+                json.optString("apkUrl", ""),
+                json.optString("downloadUrl", ""),
+                json.optString("releaseUrl", ""),
+                json.optString("fallbackApkUrl", "")
+            ).map { it.trim() }
+                .firstOrNull { isValidApkDownloadUrl(it) }
+                .orEmpty()
+
+            val notes = formatReleaseNotes(json.optString("releaseNotes", ""))
+                .ifBlank { "Bug fixes, improvements, and latest updates." }
+            val mandatory = minCode > 1 && currentVersionCode < minCode
+
+            AppUpdateConfig(
+                latestVersionCode = latestCode,
+                minimumSupportedVersionCode = minCode,
+                versionName = vName,
+                apkUrl = directApkUrl,
+                releasePageUrl = GITHUB_RELEASES_PAGE_URL,
+                releaseNotes = notes,
+                isMandatory = mandatory,
+                latestVersion = vName,
+                minimumVersion = vName,
+                updateRequired = mandatory || (latestCode > 0 && currentVersionCode < latestCode),
+                downloadUrl = directApkUrl,
+                source = "version_manifest",
+                apkFileName = apkFileName
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Finds the `version.json` asset download URL from a GitHub release response, if attached.
+     */
+    private fun findVersionJsonAssetUrl(releaseJsonBody: String): String? {
+        return try {
+            val assets = JSONObject(releaseJsonBody).optJSONArray("assets") ?: return null
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name", "")
+                val url = asset.optString("browser_download_url", "").trim()
+                if (name.equals("version.json", ignoreCase = true) && isOfficialRepoUrl(url)) {
+                    return url
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchUrlBody(url: String, isGitHubApi: Boolean = false): String? {
+        if (!isTrustedHttpsUrl(url)) return null
+        return try {
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", "SriVinayakaPG-Android/${BuildConfig.VERSION_NAME}")
+            if (isGitHubApi) {
+                builder.header("Accept", "application/vnd.github+json")
+            }
+            httpClient.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) return null
+                response.body?.string()?.takeIf { it.isNotBlank() }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Checks GitHub (`Anil-Entrepreneur/sri-vinayaka-pg-app`) for the latest published release (no tokens).
+     * Returns a typed [UpdateCheckResult] distinguishing up-to-date, missing APK assets, and unavailable/offline states.
+     */
+    suspend fun checkRemoteUpdateResult(
+        currentVersionCode: Int = BuildConfig.VERSION_CODE,
+        currentVersionName: String = BuildConfig.VERSION_NAME
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        // 1. Primary: GitHub Releases API (latest published non-draft, non-prerelease release)
+        val releaseBody = fetchUrlBody(GITHUB_RELEASES_LATEST_URL, isGitHubApi = true)
+        if (!releaseBody.isNullOrBlank()) {
+            val versionAssetUrl = findVersionJsonAssetUrl(releaseBody)
+            val assetManifest = versionAssetUrl?.let { url ->
+                fetchUrlBody(url)?.let { parseVersionManifestJson(it, currentVersionCode) }
+            }
+            // If no version.json asset was attached, optionally enrich from main/version.json only when versions match.
+            val enrichmentManifest = assetManifest ?: fetchUrlBody(GITHUB_VERSION_URL)?.let {
+                parseVersionManifestJson(it, currentVersionCode)
+            }
+            val result = inspectGitHubReleaseJson(
+                bodyStr = releaseBody,
+                versionManifestOverride = enrichmentManifest,
+                currentVersionCode = currentVersionCode,
+                currentVersionName = currentVersionName
+            )
+            if (result !is UpdateCheckResult.Unavailable) {
+                return@withContext result
+            }
+        }
+
+        // 2. Fallback: raw GitHub version.json (then existing Supabase Storage URL if unreachable)
+        for (endpoint in listOf(GITHUB_VERSION_URL, SUPABASE_VERSION_URL)) {
+            val bodyStr = fetchUrlBody(endpoint)
+            if (!bodyStr.isNullOrBlank()) {
+                val manifest = parseVersionManifestJson(bodyStr, currentVersionCode) ?: continue
+                val isNewer = shouldPromptUpdate(manifest, currentVersionCode, currentVersionName)
+                if (!isNewer) {
+                    return@withContext UpdateCheckResult.UpToDate(
+                        latestVersionName = manifest.versionName,
+                        latestVersionCode = manifest.latestVersionCode
+                    )
+                }
+                return@withContext if (isValidApkDownloadUrl(manifest.apkUrl)) {
+                    UpdateCheckResult.UpdateAvailable(manifest)
+                } else {
+                    UpdateCheckResult.MissingApkAsset(
+                        versionName = manifest.versionName,
+                        message = "Update v${manifest.versionName} is listed, but no valid APK download URL is configured."
+                    )
+                }
+            }
+        }
+
+        UpdateCheckResult.Unavailable("Could not reach GitHub releases or version manifest.")
+    }
+
+    /**
+     * Convenience wrapper returning [AppUpdateConfig] only when a newer update with a verified APK URL is available.
+     */
+    suspend fun checkRemoteUpdateConfig(): AppUpdateConfig? {
+        return when (val result = checkRemoteUpdateResult()) {
+            is UpdateCheckResult.UpdateAvailable -> result.config
+            else -> null
+        }
+    }
+
+    /**
+     * Opens the verified official APK download URL from the latest GitHub release in the browser.
+     */
+    fun openUpdateLink(context: Context, config: AppUpdateConfig): Boolean {
+        val target = sequenceOf(config.apkUrl, config.downloadUrl)
+            .map { it.trim() }
+            .firstOrNull { isValidApkDownloadUrl(it) }
+            ?: return false
+
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Toast.makeText(context, "Unable to open update link: ${e.localizedMessage ?: "No browser found"}", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+
+    /**
+     * Downloads APK file securely with progress callbacks (retained for direct installer support).
      */
     suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
         onProgress: (Int) -> Unit
     ): File? = withContext(Dispatchers.IO) {
+        if (!isTrustedHttpsUrl(downloadUrl)) return@withContext null
         return@withContext try {
             val client = OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -167,6 +678,7 @@ object AppUpdateManager {
 
             val request = Request.Builder()
                 .url(downloadUrl)
+                .header("User-Agent", "SriVinayakaPG-Android/${BuildConfig.VERSION_NAME}")
                 .build()
 
             val response = client.newCall(request).execute()
@@ -209,22 +721,20 @@ object AppUpdateManager {
                 inputStream?.close()
                 outputStream?.close()
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {
             null
         }
     }
 
     /**
-     * Prompts installer or settings permission to install APK file
+     * Prompts installer or settings permission to install APK file.
      */
     fun installApk(context: Context, apkFile: File) {
         if (!apkFile.exists() || apkFile.length() <= 0) {
-            Toast.makeText(context, "❌ Downloaded APK file is invalid.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Downloaded APK file is invalid.", Toast.LENGTH_SHORT).show()
             return
         }
 
-        // Check Unknown App Sources permission on Android 8.0+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (!context.packageManager.canRequestPackageInstalls()) {
                 Toast.makeText(context, "Please allow 'Install Unknown Apps' permission to update.", Toast.LENGTH_LONG).show()
@@ -252,8 +762,7 @@ object AppUpdateManager {
             }
             context.startActivity(installIntent)
         } catch (e: Exception) {
-            e.printStackTrace()
-            Toast.makeText(context, "❌ Installation failed: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "Installation failed: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 }
@@ -266,26 +775,29 @@ fun AppUpdateDialog(
     onDismiss: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-
-    var isDownloading by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableStateOf(0) }
-    var downloadError by remember { mutableStateOf<String?>(null) }
-
-    val isMandatory = updateConfig.isMandatory || currentVersionCode < updateConfig.minimumSupportedVersionCode
+    val isMandatory = updateConfig.isMandatory || AppUpdateManager.isMandatoryUpdate(updateConfig, currentVersionCode)
+    val latestLabel = buildString {
+        append("v${updateConfig.versionName.ifBlank { "?" }}")
+        if (updateConfig.latestVersionCode > 0) {
+            append(" (Build ${updateConfig.latestVersionCode})")
+        }
+    }
 
     Dialog(
-        onDismissRequest = { if (!isMandatory && !isDownloading) onDismiss() },
+        onDismissRequest = { if (!isMandatory) onDismiss() },
         properties = DialogProperties(
-            dismissOnBackPress = !isMandatory && !isDownloading,
-            dismissOnClickOutside = !isMandatory && !isDownloading
+            dismissOnBackPress = !isMandatory,
+            dismissOnClickOutside = !isMandatory
         )
     ) {
         Card(
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
-            modifier = Modifier.padding(16.dp).fillMaxWidth()
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth()
+                .testTag("app_update_dialog")
         ) {
             Column(
                 modifier = Modifier
@@ -293,158 +805,151 @@ fun AppUpdateDialog(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Header Icon
                 Box(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(CircleShape)
-                        .background(if (isMandatory) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer),
+                        .background(
+                            if (isMandatory) MaterialTheme.colorScheme.errorContainer
+                            else MaterialTheme.colorScheme.primaryContainer
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    androidx.compose.foundation.Image(
-                        painter = painterResource(id = R.drawable.img_official_logo),
-                        contentDescription = "App Logo",
-                        modifier = Modifier.size(48.dp)
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = "Update available",
+                        tint = if (isMandatory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(34.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = if (isMandatory) "UPDATE REQUIRED" else "UPDATE AVAILABLE",
+                    text = if (isMandatory) "Update Required" else "New Version Available",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = if (isMandatory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    color = if (isMandatory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center
                 )
 
                 Text(
-                    text = if (isMandatory)
-                        "A new version of this app is required to continue."
-                    else
-                        "A new version of Sri Vinayaka PG is available with new features!",
+                    text = if (isMandatory) {
+                        "Please update Sri Vinayaka PG to continue using the app."
+                    } else {
+                        "A newer release of Sri Vinayaka PG is ready to download."
+                    },
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                    modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
                 )
 
-                // Version Badge Row
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(8.dp)
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(
-                            text = "Installed: v$currentVersion",
+                            text = "v$currentVersion ($currentVersionCode)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
 
-                    Text("➔", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "→",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
 
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(8.dp)
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(
-                            text = "New: v${updateConfig.versionName}",
+                            text = latestLabel,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Release Notes
                 if (updateConfig.releaseNotes.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(16.dp))
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(max = 140.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .verticalScroll(rememberScrollState())
                             .padding(12.dp)
                     ) {
-                        Text("What's New:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "What's New",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = updateConfig.releaseNotes,
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp)
+                            lineHeight = 17.sp
                         )
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
                 }
 
-                // Download Progress or Buttons
-                if (isDownloading) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        LinearProgressIndicator(
-                            progress = { downloadProgress / 100f },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Downloading Update: $downloadProgress%",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                } else {
-                    if (downloadError != null) {
-                        Text(
-                            text = downloadError ?: "Error downloading update.",
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                    }
+                Spacer(modifier = Modifier.height(18.dp))
 
-                    Button(
-                        onClick = {
-                            isDownloading = true
-                            downloadError = null
-                            coroutineScope.launch(Dispatchers.Main) {
-                                val apkDownloadUrl = updateConfig.apkUrl.ifBlank { updateConfig.downloadUrl }
-                                val file = AppUpdateManager.downloadApk(context, apkDownloadUrl) { progress ->
-                                    downloadProgress = progress
-                                }
-                                isDownloading = false
-                                if (file != null && file.exists()) {
-                                    AppUpdateManager.installApk(context, file)
-                                } else {
-                                    downloadError = "Download failed. Please check internet connection and tap to retry."
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (downloadError != null) "Retry Download" else "Update Now", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    }
-
-                    if (!isMandatory) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        TextButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Later", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(
+                    onClick = {
+                        val opened = AppUpdateManager.openUpdateLink(context, updateConfig)
+                        if (!opened) {
+                            Toast.makeText(
+                                context,
+                                "Download link is unavailable right now. Please try again later.",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("update_now_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Update Now", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+
+                if (!isMandatory) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = {
+                            AppUpdateManager.markReleaseDismissed(context, updateConfig)
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("update_later_button")
+                    ) {
+                        Text("Later", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

@@ -56,10 +56,16 @@ fun PaymentScreen(
   val clipboardManager = LocalClipboardManager.current
 
   val currentMonth = remember {
-    java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+    val cal = getIndianOrLocalCalendar()
+    java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).apply {
+      timeZone = cal.timeZone
+    }.format(cal.time)
   }
   val currentDateStr = remember {
-    java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+    val cal = getIndianOrLocalCalendar()
+    java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).apply {
+      timeZone = cal.timeZone
+    }.format(cal.time)
   }
 
   // Calculate dynamic due date for current student
@@ -92,17 +98,39 @@ fun PaymentScreen(
 
   val cleanPhone = currentStudent?.phone?.replace(" ", "")?.replace("+91", "").orEmpty()
 
-  // Find verification and income for current student and current month from Supabase live lists
+  // Find verification, history, and income strictly belonging to this student
   val studentVerifications = paymentVerificationsList.filter {
-    currentStudent != null && (
-      it.studentId == currentStudent.id ||
-      (cleanPhone.isNotBlank() && it.studentMobile.replace(" ", "").replace("+91", "").contains(cleanPhone)) ||
-      it.studentName.equals(currentStudent.name, ignoreCase = true)
-    )
+    currentStudent != null &&
+      !it.isDeletedByAdmin &&
+      !it.remarks.contains("[HIDDEN_BY_ADMIN]", ignoreCase = true) &&
+      PaymentSyncHelper.matchesStudentStrict(
+        currentStudent.id, currentStudent.name, currentStudent.phone,
+        it.studentId, it.studentName, it.studentMobile
+      )
   }
 
   val currentMonthVerification = studentVerifications.firstOrNull { it.month.equals(currentMonth, ignoreCase = true) }
   val latestVerification = currentMonthVerification ?: studentVerifications.maxByOrNull { it.id }
+
+  val currentMonthHistory = paymentHistoryList.firstOrNull { ph ->
+    currentStudent != null &&
+      PaymentSyncHelper.matchesStudentStrict(
+        currentStudent.id, currentStudent.name, currentStudent.phone,
+        ph.studentId, ph.studentName
+      ) &&
+      ph.month.equals(currentMonth, ignoreCase = true) &&
+      (ph.status.equals("Paid", ignoreCase = true) || ph.status.equals("Approved", ignoreCase = true))
+  }
+
+  val currentMonthIncome = incomeList.firstOrNull { inc ->
+    currentStudent != null &&
+      PaymentSyncHelper.matchesStudentStrict(
+        currentStudent.id, currentStudent.name, currentStudent.phone,
+        inc.studentId, inc.studentName, inc.studentMobile
+      ) &&
+      PaymentSyncHelper.isSameMonth(inc.month, inc.date, currentMonth) &&
+      (inc.status.equals("Paid", ignoreCase = true) || inc.status.equals("Approved", ignoreCase = true))
+  }
 
   val rawFeeVal = (currentStudent?.monthlyFee?.replace(",", "")?.toDoubleOrNull() ?: 6000.0).let { if (it <= 0) 6000.0 else it }
 
@@ -114,23 +142,58 @@ fun PaymentScreen(
 
   val approvedIncomeSum = incomeList.filter { inc ->
     currentStudent != null &&
-    (inc.studentName.contains(currentStudent.name, ignoreCase = true) || (cleanPhone.isNotBlank() && inc.studentMobile.replace(" ", "").replace("+91", "").contains(cleanPhone))) &&
-    inc.month.equals(currentMonth, ignoreCase = true) &&
-    (inc.status.equals("Paid", ignoreCase = true) || inc.status.equals("Approved", ignoreCase = true))
+      PaymentSyncHelper.matchesStudentStrict(
+        currentStudent.id, currentStudent.name, currentStudent.phone,
+        inc.studentId, inc.studentName, inc.studentMobile
+      ) &&
+      PaymentSyncHelper.isSameMonth(inc.month, inc.date, currentMonth) &&
+      (inc.status.equals("Paid", ignoreCase = true) || inc.status.equals("Approved", ignoreCase = true))
   }.sumOf { it.amount }
 
   val approvedHistorySum = paymentHistoryList.filter { ph ->
     currentStudent != null &&
-    (ph.studentId == currentStudent.id || ph.studentName.contains(currentStudent.name, ignoreCase = true)) &&
-    ph.month.equals(currentMonth, ignoreCase = true) &&
-    (ph.status.equals("Paid", ignoreCase = true) || ph.status.equals("Approved", ignoreCase = true))
+      PaymentSyncHelper.matchesStudentStrict(
+        currentStudent.id, currentStudent.name, currentStudent.phone,
+        ph.studentId, ph.studentName
+      ) &&
+      ph.month.equals(currentMonth, ignoreCase = true) &&
+      (ph.status.equals("Paid", ignoreCase = true) || ph.status.equals("Approved", ignoreCase = true))
   }.sumOf { it.amount }
 
-  val approvedTotalSum = maxOf(approvedVerificationsSum, maxOf(approvedIncomeSum, approvedHistorySum)).coerceAtMost(rawFeeVal)
+  val rawApprovedSum = maxOf(approvedVerificationsSum, maxOf(approvedIncomeSum, approvedHistorySum))
+  val approvedTotalSum = rawApprovedSum.coerceAtMost(rawFeeVal)
   val remainingPayableAmount = (rawFeeVal - approvedTotalSum).coerceAtLeast(0.0)
 
-  val isPaid = approvedTotalSum >= rawFeeVal
-  val isPartiallyPaid = approvedTotalSum > 0 && approvedTotalSum < rawFeeVal
+  val hasExplicitPaidStatus = currentMonthHistory != null ||
+    currentMonthIncome != null ||
+    currentMonthVerification?.status.equals("Approved", ignoreCase = true) ||
+    currentMonthVerification?.status.equals("Paid", ignoreCase = true)
+
+  val isPaid = approvedTotalSum >= rawFeeVal || hasExplicitPaidStatus
+  val isPartiallyPaid = !isPaid && approvedTotalSum > 0 && approvedTotalSum < rawFeeVal
+
+  val resolvedPaidAmount = when {
+    currentMonthHistory != null && currentMonthHistory.amount > 0 -> currentMonthHistory.amount
+    currentMonthVerification != null && (currentMonthVerification.status.equals("Approved", ignoreCase = true) || currentMonthVerification.status.equals("Paid", ignoreCase = true)) && currentMonthVerification.amount > 0 -> currentMonthVerification.amount
+    currentMonthIncome != null && currentMonthIncome.amount > 0 -> currentMonthIncome.amount
+    else -> rawApprovedSum.ifZero(rawFeeVal)
+  }
+  val resolvedPaidMethod = sequenceOf(
+    currentMonthHistory?.paymentMethod,
+    currentMonthVerification?.paymentMethod,
+    currentMonthIncome?.paymentMode
+  ).firstOrNull { !it.isNullOrBlank() }.orEmpty().ifBlank { "UPI" }
+  val resolvedPaidDate = sequenceOf(
+    currentMonthHistory?.approvalDate,
+    currentMonthVerification?.uploadDate,
+    currentMonthVerification?.approvalDate,
+    currentMonthIncome?.date
+  ).firstOrNull { !it.isNullOrBlank() }.orEmpty().ifBlank { currentDateStr }
+  val resolvedReceiptNo = sequenceOf(
+    currentMonthHistory?.receiptNumber,
+    currentMonthVerification?.receiptNo,
+    currentMonthIncome?.receiptNo
+  ).firstOrNull { !it.isNullOrBlank() }.orEmpty()
 
   var selectedPaymentMethod by remember { mutableStateOf(latestVerification?.paymentMethod?.ifBlank { "UPI" } ?: "UPI") }
   var showUploadProofDialog by remember { mutableStateOf(false) }
@@ -140,6 +203,7 @@ fun PaymentScreen(
   var selectedReceipt by remember { mutableStateOf<IncomeRecord?>(null) }
   var hasRedirectedUpi by remember { mutableStateOf(false) }
   var isUploadingProof by remember { mutableStateOf(false) }
+  var showHelpSupportDialog by remember { mutableStateOf(false) }
 
   // Payment Status Resolution
   val paymentStatus = when {
@@ -157,7 +221,20 @@ fun PaymentScreen(
   val isRejected = paymentStatus == "Rejected"
   val isOverdue = paymentStatus == "Overdue"
 
-  val monthlyFeeAmount = String.format(java.util.Locale.US, "%,.0f", remainingPayableAmount.ifZero(rawFeeVal))
+  val monthlyFeeAmount = if (isPaid) "0" else String.format(java.util.Locale.US, "%,.0f", if (remainingPayableAmount > 0) remainingPayableAmount else rawFeeVal)
+
+  // Help & Support Dialog connected with real Supabase contacts
+  if (showHelpSupportDialog) {
+    HelpAndEmergencySupportDialog(
+      supportInfo = SupportInfo(
+        contactName = "Hostel Administration & Warden",
+        phoneNumber = paymentSettings.supportPhone.ifBlank { paymentSettings.phoneNumber.ifBlank { "7702882380" } },
+        whatsappNumber = paymentSettings.supportPhone.ifBlank { paymentSettings.phoneNumber.ifBlank { "7702882380" } }
+      ),
+      onDismiss = { showHelpSupportDialog = false },
+      showToast = showToast
+    )
+  }
 
   // Receipt Dialog
   if (selectedReceipt != null) {
@@ -215,11 +292,12 @@ fun PaymentScreen(
                     id = "NOTIF_${System.currentTimeMillis()}",
                     category = "Cash Payment Request",
                     title = "Cash Payment Requested 💵",
-                    message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) requested cash payment of ₹${rawFeeVal.toInt()} for $currentMonth.",
+                    message = "Your cash payment request of ₹${rawFeeVal.toInt()} for $currentMonth has been recorded and is awaiting admin collection.",
                     dateTime = currentDateStr,
-                    isRead = false
+                    isRead = false,
+                    studentId = currentStudent?.id ?: ""
                   )
-                  SupabaseRepository.saveNotification(notif)
+                  SupabaseRepository.saveNotification(notif, currentStudent?.id ?: "")
                 }
                 res
               }
@@ -364,8 +442,12 @@ fun PaymentScreen(
             return@launch
           }
 
+          val existingPending = studentVerifications.firstOrNull {
+            it.month.equals(currentMonth, ignoreCase = true) &&
+            (it.status == "Pending Verification" || it.status == "Pending")
+          }
           val newPv = PaymentVerification(
-            id = latestVerification?.id ?: "PV_${System.currentTimeMillis()}",
+            id = existingPending?.id ?: latestVerification?.id ?: "PV_${System.currentTimeMillis()}",
             studentId = currentStudent?.id ?: "S100",
             studentName = currentStudent?.name ?: "Student",
             studentMobile = currentStudent?.phone ?: "",
@@ -388,12 +470,13 @@ fun PaymentScreen(
               val notif = StudentNotification(
                 id = "NOTIF_${System.currentTimeMillis()}",
                 category = "Payment Verification Request",
-                title = "New Payment Verification Request 💳",
-                message = "${currentStudent?.name ?: "Student"} (Room ${currentStudent?.room ?: "102"}) uploaded payment proof of ₹${rawFeeVal.toInt()} for $currentMonth.",
+                title = "Payment Proof Submitted 💳",
+                message = "Your payment submission of ₹${rawFeeVal.toInt()} for $currentMonth is received and currently pending admin verification.",
                 dateTime = currentDateStr,
-                isRead = false
+                isRead = false,
+                studentId = currentStudent?.id ?: ""
               )
-              SupabaseRepository.saveNotification(notif)
+              SupabaseRepository.saveNotification(notif, currentStudent?.id ?: "")
             }
             res
           }
@@ -494,12 +577,7 @@ fun PaymentScreen(
 
           OutlinedButton(
             onClick = {
-              try {
-                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:+919381041932"))
-                context.startActivity(intent)
-              } catch (e: Exception) {
-                showToast("PG Admin Contact: +91 93810 41932")
-              }
+              showHelpSupportDialog = true
             },
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             shape = RoundedCornerShape(10.dp)
@@ -625,12 +703,17 @@ fun PaymentScreen(
           horizontalArrangement = Arrangement.SpaceBetween
         ) {
           Column {
-            Text("Due Date", fontSize = 10.sp, color = Color.Gray)
-            Text(formattedDueDateStr, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (isPaid) "Payment Date" else "Due Date", fontSize = 10.sp, color = Color.Gray)
+            Text(if (isPaid) resolvedPaidDate else formattedDueDateStr, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
           }
           Column(horizontalAlignment = Alignment.End) {
             Text("Payment Method", fontSize = 10.sp, color = Color.Gray)
-            Text(latestVerification?.paymentMethod?.ifBlank { selectedPaymentMethod } ?: selectedPaymentMethod, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+              if (isPaid) resolvedPaidMethod
+              else currentMonthVerification?.paymentMethod?.ifBlank { selectedPaymentMethod } ?: selectedPaymentMethod,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.SemiBold
+            )
           }
         }
 
@@ -640,38 +723,83 @@ fun PaymentScreen(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
           ) {
-            Row(
+            Column(
               modifier = Modifier.padding(12.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp)
+              verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-              Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF2E7D32))
-              Text("This month's hostel fee has been paid and verified.", fontSize = 12.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold)
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF2E7D32))
+                Text(
+                  "This month's hostel fee has been paid and verified.",
+                  fontSize = 12.sp,
+                  color = Color(0xFF2E7D32),
+                  fontWeight = FontWeight.Bold
+                )
+              }
+              HorizontalDivider(color = Color(0xFF2E7D32).copy(alpha = 0.2f))
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Text("Paid Amount:", fontSize = 11.sp, color = Color(0xFF1B5E20))
+                Text(
+                  "₹${String.format(java.util.Locale.US, "%,.0f", resolvedPaidAmount)}",
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  color = Color(0xFF1B5E20)
+                )
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Text("Method:", fontSize = 11.sp, color = Color(0xFF1B5E20))
+                Text(resolvedPaidMethod, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20))
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Text("Date:", fontSize = 11.sp, color = Color(0xFF1B5E20))
+                Text(resolvedPaidDate, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20))
+              }
+              if (resolvedReceiptNo.isNotBlank()) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                  Text("Receipt No:", fontSize = 11.sp, color = Color(0xFF1B5E20))
+                  Text(resolvedReceiptNo, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20))
+                }
+              }
             }
           }
-          if (isPaid || latestVerification?.receiptNo?.isNotBlank() == true) {
-            OutlinedButton(
-              onClick = {
-                selectedReceipt = IncomeRecord(
-                  id = latestVerification?.id ?: "INC1",
-                  studentName = currentStudent?.name ?: "Student",
-                  category = "Monthly Fee",
-                  amount = rawFeeVal,
-                  date = latestVerification?.uploadDate ?: "02 Aug 2026",
-                  paymentMode = latestVerification?.paymentMethod ?: "UPI",
-                  status = "Paid",
-                  receiptNo = latestVerification?.receiptNo.orEmpty().ifBlank { "SVPG-${System.currentTimeMillis() % 10000}" },
-                  studentMobile = currentStudent?.phone ?: "",
-                  roomNo = currentStudent?.room ?: "102"
-                )
-              },
-              modifier = Modifier.fillMaxWidth(),
-              shape = RoundedCornerShape(12.dp)
-            ) {
-              Icon(Icons.Rounded.Receipt, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("View & Download Payment Receipt", fontWeight = FontWeight.Bold)
-            }
+          OutlinedButton(
+            onClick = {
+              selectedReceipt = IncomeRecord(
+                id = currentMonthHistory?.id ?: currentMonthVerification?.id ?: currentMonthIncome?.id ?: "INC1",
+                studentId = currentStudent?.id.orEmpty(),
+                studentName = currentStudent?.name ?: "Student",
+                category = "Monthly Fee",
+                amount = resolvedPaidAmount,
+                date = resolvedPaidDate,
+                paymentMode = resolvedPaidMethod,
+                month = currentMonth,
+                status = "Paid",
+                receiptNo = resolvedReceiptNo.ifBlank { "SVPG-${System.currentTimeMillis() % 10000}" },
+                studentMobile = currentStudent?.phone.orEmpty(),
+                roomNo = currentStudent?.room.orEmpty().ifBlank { "Unassigned" }
+              )
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+          ) {
+            Icon(Icons.Rounded.Receipt, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("View & Download Payment Receipt", fontWeight = FontWeight.Bold)
           }
         } else if (isPendingVerification) {
           Card(
@@ -703,7 +831,7 @@ fun PaymentScreen(
           ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
               Text("❌ Payment Proof Rejected", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color.Red)
-              Text("Reason: ${latestVerification?.remarks?.ifBlank { "Screenshot unclear or invalid UTR" }}", fontSize = 11.sp, color = Color.DarkGray)
+              Text("Reason: ${latestVerification?.rejectionReason.orEmpty().ifBlank { latestVerification?.remarks.orEmpty().ifBlank { "Screenshot unclear or invalid UTR" } }}", fontSize = 11.sp, color = Color.DarkGray)
               Text("Please upload a valid payment proof again.", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.Red)
             }
           }
@@ -898,82 +1026,99 @@ fun PaymentScreen(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           Text("CHOOSE PAYMENT METHOD", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
 
-          // Method Selector Tabs
+          // Method Selector Buttons (UPI, Cash, Bank)
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            FilterChip(
-              selected = selectedPaymentMethod == "UPI",
-              onClick = { selectedPaymentMethod = "UPI" },
-              label = { Text("💳 UPI / QR Code", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
-              modifier = Modifier.weight(1f).testTag("chip_method_upi")
+            val paymentMethods = listOf(
+              Triple("UPI", "💳 UPI", "chip_method_upi"),
+              Triple("Cash", "💵 Cash", "chip_method_cash"),
+              Triple("Bank", "🏦 Bank", "chip_method_bank")
             )
-            FilterChip(
-              selected = selectedPaymentMethod == "Cash",
-              onClick = {
-                selectedPaymentMethod = "Cash"
-                if (!isAwaitingCash && !isPendingVerification) {
-                  showCashInstructionsDialog = true
-                }
-              },
-              label = { Text("💵 Cash", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
-              modifier = Modifier.weight(1f).testTag("chip_method_cash")
-            )
+            paymentMethods.forEach { (method, label, tag) ->
+              val isSelected = selectedPaymentMethod == method
+              Button(
+                onClick = {
+                  selectedPaymentMethod = method
+                  if (method == "Cash" && !isAwaitingCash && !isPendingVerification) {
+                    showCashInstructionsDialog = true
+                  }
+                },
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                  contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f).height(44.dp).testTag(tag)
+              ) {
+                Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+              }
+            }
           }
 
           if (selectedPaymentMethod == "UPI") {
-            // UPI Payment Section
+            // UPI Payment Section with Dynamic Receiver Name, UPI ID, Phone Number, and QR Code Image
             Box(
               modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
-                .padding(12.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+                .padding(14.dp)
             ) {
-              Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                  Text("Receiver Name:", fontSize = 11.sp, color = Color.Gray)
-                  Text(paymentSettings?.receiverName.orEmpty().ifBlank { "SRI VINAYAKA PG" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
+              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically
                 ) {
-                  Column {
-                    Text("UPI ID (VPA):", fontSize = 11.sp, color = Color.Gray)
-                    Text(paymentSettings?.upiId.orEmpty().ifBlank { "9381041932@ybl" }, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
-                  }
-                  IconButton(
-                    onClick = {
-                      val upi = paymentSettings?.upiId.orEmpty().ifBlank { "9381041932@ybl" }
-                      clipboardManager.setText(AnnotatedString(upi))
-                      showToast("📋 UPI ID copied: $upi")
-                    },
-                    modifier = Modifier.size(32.dp)
-                  ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy UPI ID", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                  }
-                }
-                if (paymentSettings?.bankName.orEmpty().isNotBlank()) {
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                  ) {
-                    Column {
-                      Text("Bank Name:", fontSize = 11.sp, color = Color.Gray)
-                      Text("${paymentSettings?.bankName.orEmpty()} • A/C: ${paymentSettings?.accountNumber.orEmpty()} • IFSC: ${paymentSettings?.ifsc.orEmpty()}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                      Text("Receiver Name:", fontSize = 11.sp, color = Color.Gray)
+                      Text(paymentSettings?.receiverName.orEmpty().ifBlank { "SRI VINAYAKA PG" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                    IconButton(
-                      onClick = {
-                        val details = "Bank: ${paymentSettings?.bankName.orEmpty()}\nA/C: ${paymentSettings?.accountNumber.orEmpty()}\nIFSC: ${paymentSettings?.ifsc.orEmpty()}"
-                        clipboardManager.setText(AnnotatedString(details))
-                        showToast("📋 Bank details copied!")
-                      },
-                      modifier = Modifier.size(32.dp)
+
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically
                     ) {
-                      Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Bank Details", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                      Column {
+                        Text("UPI ID (VPA):", fontSize = 11.sp, color = Color.Gray)
+                        Text(paymentSettings?.upiId.orEmpty().ifBlank { "9381041932@ybl" }, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                      }
+                      IconButton(
+                        onClick = {
+                          val upi = paymentSettings?.upiId.orEmpty().ifBlank { "9381041932@ybl" }
+                          clipboardManager.setText(AnnotatedString(upi))
+                          showToast("📋 UPI ID copied: $upi")
+                        },
+                        modifier = Modifier.size(32.dp)
+                      ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy UPI ID", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                      }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                      Text("Phone Number:", fontSize = 11.sp, color = Color.Gray)
+                      Text(paymentSettings?.phoneNumber.orEmpty().ifBlank { "9381041932" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                  }
+
+                  if (paymentSettings?.qrCodeUrl.orEmpty().isNotBlank()) {
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Surface(
+                      shape = RoundedCornerShape(10.dp),
+                      color = Color.White,
+                      shadowElevation = 2.dp,
+                      modifier = Modifier.size(80.dp)
+                    ) {
+                      AsyncImage(
+                        model = paymentSettings?.qrCodeUrl,
+                        contentDescription = "Admin UPI QR Code",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                      )
                     }
                   }
                 }
@@ -1062,6 +1207,58 @@ fun PaymentScreen(
               Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.width(6.dp))
               Text(if (latestVerification != null) "Update / Re-upload Payment Proof" else "Upload Payment Proof (Screenshot & UTR)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+          } else if (selectedPaymentMethod == "Bank") {
+            // Bank Transfer Section
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+            ) {
+              Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                  Text("Bank Name:", fontSize = 11.sp, color = Color.Gray)
+                  Text(paymentSettings?.bankName.orEmpty().ifBlank { "State Bank of India" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                  Text("Account Number:", fontSize = 11.sp, color = Color.Gray)
+                  Text(paymentSettings?.accountNumber.orEmpty().ifBlank { "39810419320" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                  Text("IFSC Code:", fontSize = 11.sp, color = Color.Gray)
+                  Text(paymentSettings?.ifsc.orEmpty().ifBlank { "SBIN0004512" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                  Text("Account Name:", fontSize = 11.sp, color = Color.Gray)
+                  Text(paymentSettings?.receiverName.orEmpty().ifBlank { "SRI VINAYAKA PG" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+              }
+            }
+
+            OutlinedButton(
+              onClick = {
+                val bankDetails = "Bank: ${paymentSettings?.bankName.orEmpty().ifBlank { "State Bank of India" }}\nA/C: ${paymentSettings?.accountNumber.orEmpty().ifBlank { "39810419320" }}\nIFSC: ${paymentSettings?.ifsc.orEmpty().ifBlank { "SBIN0004512" }}\nName: ${paymentSettings?.receiverName.orEmpty().ifBlank { "SRI VINAYAKA PG" }}"
+                clipboardManager.setText(AnnotatedString(bankDetails))
+                showToast("📋 Bank Account Details copied to Clipboard!")
+              },
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Copy Bank Details", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Button(
+              onClick = { showUploadProofDialog = true },
+              colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF14824C)),
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth().testTag("btn_upload_bank_proof")
+            ) {
+              Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Upload Bank Transfer Proof", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
             }
           } else {
             // Cash Payment Section
