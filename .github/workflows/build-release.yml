@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Release version tag matching version.json and app/build.gradle.kts (e.g. v2.5)'
+        description: 'Release version tag matching version.json and app/build.gradle.kts (e.g. v2.6)'
         required: true
 
 jobs:

@@ -726,205 +726,543 @@ fun MainGateway(
   val paymentVerificationsList = remember { mutableStateListOf<PaymentVerification>() }
   val hostelsList = remember { mutableStateListOf<Hostel>() }
 
-  // Supabase Realtime Live Data Sync Engine (Continuous Background Polling)
+  // Supabase Role-Scoped Live Data Sync Engine (Non-Blocking + Realtime)
   var initialSeedingDone by remember { mutableStateOf(false) }
-  LaunchedEffect(Unit) {
-    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-      while (true) {
-        try {
-          kotlinx.coroutines.coroutineScope {
-            val defPaymentSettings = async { SupabaseRepository.fetchPaymentSettings() }
-            val defVerifications = async { SupabaseRepository.fetchPaymentVerifications() }
-            val defHistory = async { SupabaseRepository.fetchPaymentHistory() }
-            val defGallery = async { SupabaseRepository.fetchGallery() }
-            val defStudents = async { SupabaseRepository.fetchStudents() }
-            val defRooms = async { SupabaseRepository.fetchRooms() }
-            val defHostels = async { SupabaseRepository.fetchHostels() }
-            val defComplaints = async {
-              val activeStudent = currentLoggedInStudent
-              if (activeStudent != null && currentPortal == "student_app") {
-                SupabaseRepository.fetchComplaints(activeStudent.id)
-              } else {
-                SupabaseRepository.fetchComplaints()
-              }
-            }
-            val defIncome = async { SupabaseRepository.fetchIncomeRecords() }
-            val defAdmins = async { SupabaseRepository.fetchAdminUsers() }
-            val defAnnouncements = async { SupabaseRepository.fetchAnnouncements() }
-            val defWifi = async { SupabaseRepository.fetchWifiInfo() }
-            val defKitchen = async { SupabaseRepository.fetchKitchenStock() }
-            val defExpenses = async { SupabaseRepository.fetchExpenses() }
-            val defGrocery = async { SupabaseRepository.fetchGroceryItems() }
+  var isStudentFreshLoading by remember { mutableStateOf(false) }
+  var isStudentPaymentLoading by remember { mutableStateOf(false) }
+  var lifecycleRefreshTick by remember { mutableIntStateOf(0) }
+  val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
-            val remotePaymentSettings = defPaymentSettings.await()
-            val remoteVerifications = defVerifications.await()
-            val remoteHistory = defHistory.await()
-            val remoteGallery = defGallery.await()
-            val remoteStudents = defStudents.await()
-            val remoteRooms = defRooms.await()
-            val remoteHostels = defHostels.await()
-            val remoteComplaints = defComplaints.await()
-            val remoteIncome = defIncome.await()
-            val remoteAdmins = defAdmins.await()
-            val remoteAnnouncements = defAnnouncements.await()
-            val remoteWifi = defWifi.await()
-            val remoteKitchen = defKitchen.await()
-            val remoteExpenses = defExpenses.await()
-            val remoteGrocery = defGrocery.await()
+  fun hasNetworkConnectivity(): Boolean {
+    return try {
+      val cm = appContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+      val active = cm?.activeNetwork ?: return false
+      val caps = cm.getNetworkCapabilities(active) ?: return false
+      caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) {
+      true
+    }
+  }
 
-            // No default data seeding - only live real user data is stored in Supabase
-            initialSeedingDone = true
+  // Lifecycle-scoped Realtime WebSocket & foreground resume refresh for Student Portal
+  DisposableEffect(lifecycleOwner, currentPortal, currentLoggedInStudent?.id) {
+    val activeStudentId = currentLoggedInStudent?.id.orEmpty()
+    if (currentPortal == "student_app" && activeStudentId.isNotBlank()) {
+      SupabaseRealtimeClient.startForStudent(activeStudentId)
+    } else {
+      SupabaseRealtimeClient.stop()
+    }
 
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-              paymentSettings = remotePaymentSettings
-              if (hostelsList.isEmpty() || remoteHostels.isNotEmpty()) {
-                hostelsList.clear()
-                if (remoteHostels.isNotEmpty()) {
-                  hostelsList.addAll(remoteHostels)
-                } else {
-                  hostelsList.addAll(
-                    listOf(
-                      Hostel(id = "HST_BOYS_1", name = "Sri Vinayaka Boys PG Main", category = "Boys PG", numberOfFloors = 4),
-                      Hostel(id = "HST_GIRLS_1", name = "Sri Vinayaka Girls PG Main", category = "Girls PG", numberOfFloors = 3)
-                    )
-                  )
-                }
-              }
-              if (remotePaymentSettings.supportPhone.isNotBlank()) {
-                supportInfo = supportInfo.copy(
-                  phoneNumber = remotePaymentSettings.supportPhone,
-                  whatsappNumber = remotePaymentSettings.supportPhone
-                )
-              }
+    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+      when (event) {
+        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+          if (currentPortal == "student_app" && activeStudentId.isNotBlank()) {
+            SupabaseRealtimeClient.startForStudent(activeStudentId)
+            lifecycleRefreshTick++
+          } else if (currentPortal == "admin_app") {
+            lifecycleRefreshTick++
+          }
+        }
+        androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+          SupabaseRealtimeClient.stop()
+        }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
 
-              paymentVerificationsList.clear()
-              if (remoteVerifications.isNotEmpty()) {
-                paymentVerificationsList.addAll(remoteVerifications)
-              }
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      SupabaseRealtimeClient.stop()
+    }
+  }
 
-              if (remoteGallery.isNotEmpty()) {
-                remoteGallery.forEach { remote ->
-                  val idx = galleryList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) galleryList[idx] = remote else galleryList.add(0, remote)
-                }
-              }
-
-              if (remoteStudents.isNotEmpty()) {
-                remoteStudents.forEach { remote ->
-                  val idx = studentsList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) studentsList[idx] = remote else studentsList.add(remote)
-                }
-                val active = currentLoggedInStudent
-                if (active != null) {
-                  val fresh = remoteStudents.find { it.id == active.id || normalizePhone(it.phone) == normalizePhone(active.phone) }
-                  if (fresh != null) {
-                    currentLoggedInStudent = fresh
-                  }
-                }
-              }
-
-              if (remoteRooms.isNotEmpty()) {
-                remoteRooms.forEach { remote ->
-                  val idx = roomsList.indexOfFirst { it.number.equals(remote.number, ignoreCase = true) && it.pgCategory == remote.pgCategory }
-                  if (idx != -1) roomsList[idx] = remote else roomsList.add(remote)
-                }
-              }
-
-              if (currentPortal == "student_app" && currentLoggedInStudent != null) {
-                val activeId = currentLoggedInStudent?.id ?: ""
-                val activeName = currentLoggedInStudent?.name ?: ""
-                complaintsList.removeAll { comp -> comp.studentId != activeId && (comp.studentId.isNotBlank() || comp.studentName != activeName) }
-                remoteComplaints.forEach { remote ->
-                  val idx = complaintsList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) complaintsList[idx] = remote else complaintsList.add(0, remote)
-                }
-              } else if (remoteComplaints.isNotEmpty()) {
-                remoteComplaints.forEach { remote ->
-                  val idx = complaintsList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) complaintsList[idx] = remote else complaintsList.add(0, remote)
-                }
-              }
-
-              incomeList.clear()
-              if (remoteIncome.isNotEmpty()) {
-                incomeList.addAll(remoteIncome)
-              }
-
-              paymentHistoryList.clear()
-              if (remoteHistory.isNotEmpty()) {
-                paymentHistoryList.addAll(remoteHistory)
-              }
-
-              adminUsersList.clear()
-              adminUsersList.addAll(remoteAdmins)
-
-              if (remoteAnnouncements.isNotEmpty()) {
-                remoteAnnouncements.forEach { remote ->
-                  val idx = announcementsList.indexOfFirst { it.id == remote.id }
-                  if (idx != -1) announcementsList[idx] = remote else announcementsList.add(0, remote)
-                }
-              }
-
-              if (remoteWifi != null) {
-                wifiInfo = remoteWifi
-              }
-
-              kitchenStockList.clear()
-              if (remoteKitchen.isNotEmpty()) {
-                kitchenStockList.addAll(remoteKitchen)
-              }
-
-              expenseList.clear()
-              if (remoteExpenses.isNotEmpty()) {
-                expenseList.addAll(remoteExpenses)
-              }
-
-              groceryList.clear()
-              if (remoteGrocery.isNotEmpty()) {
-                groceryList.addAll(remoteGrocery)
-              }
+  // Immediate targeted refresh when a Realtime postgres_changes event arrives
+  LaunchedEffect(currentPortal, currentLoggedInStudent?.id) {
+    val activeStudent = currentLoggedInStudent
+    if (currentPortal != "student_app" || activeStudent == null || activeStudent.id.isBlank()) {
+      return@LaunchedEffect
+    }
+    SupabaseRealtimeClient.events.collect { evt ->
+      if (!hasNetworkConnectivity()) return@collect
+      when (evt.table) {
+        "students" -> {
+          val fresh = SupabaseRepository.fetchStudentByIdOrPhone(activeStudent.id, activeStudent.phone)
+          if (fresh != null) {
+            withContext(Dispatchers.Main) {
+              currentLoggedInStudent = fresh
+              isStudentFreshLoading = false
             }
           }
-        } catch (e: Exception) {
-          initialSeedingDone = true
-          android.util.Log.w("MainGateway", "Supabase live sync warning: ${e.message}")
         }
-        delay(3000L)
+        "payment_history" -> {
+          val remote = SupabaseRepository.fetchPaymentHistory(activeStudent.id)
+          withContext(Dispatchers.Main) {
+            paymentHistoryList.clear()
+            paymentHistoryList.addAll(remote)
+          }
+        }
+        "payment_verifications" -> {
+          val remote = SupabaseRepository.fetchPaymentVerifications(activeStudent.id)
+          withContext(Dispatchers.Main) {
+            paymentVerificationsList.clear()
+            paymentVerificationsList.addAll(remote)
+          }
+        }
+        "income" -> {
+          val remote = SupabaseRepository.fetchIncomeRecords(activeStudent.id)
+          withContext(Dispatchers.Main) {
+            incomeList.clear()
+            incomeList.addAll(remote)
+          }
+        }
+        "complaints" -> {
+          val remote = SupabaseRepository.fetchComplaints(activeStudent.id)
+          withContext(Dispatchers.Main) {
+            complaintsList.clear()
+            complaintsList.addAll(remote)
+          }
+        }
+        "wifi_information" -> {
+          val remote = SupabaseRepository.fetchWifiInfo()
+          if (remote != null) {
+            withContext(Dispatchers.Main) { wifiInfo = remote }
+          }
+        }
+        "announcements" -> {
+          val remote = SupabaseRepository.fetchAnnouncements()
+          withContext(Dispatchers.Main) {
+            announcementsList.clear()
+            announcementsList.addAll(remote)
+          }
+        }
       }
     }
   }
 
-  // Session Restoration Engine
+  // Independent, role-scoped background sync (no head-of-line blocking across unrelated tables)
+  LaunchedEffect(currentPortal, currentLoggedInStudent?.id, lifecycleRefreshTick) {
+    when (currentPortal) {
+      "student_app" -> {
+        val activeStudent = currentLoggedInStudent ?: return@LaunchedEffect
+        val studentId = activeStudent.id
+        val studentPhone = activeStudent.phone
+
+        while (isActive && currentPortal == "student_app") {
+          if (hasNetworkConnectivity()) {
+            // Priority 1: Logged-in student record (updates immediately upon arrival)
+            launch(Dispatchers.IO) {
+              try {
+                val fresh = SupabaseRepository.fetchStudentByIdOrPhone(studentId, studentPhone)
+                withContext(Dispatchers.Main) {
+                  if (fresh != null) {
+                    currentLoggedInStudent = fresh
+                    val idx = studentsList.indexOfFirst { it.id == fresh.id }
+                    if (idx != -1) studentsList[idx] = fresh else studentsList.add(fresh)
+                  }
+                  isStudentFreshLoading = false
+                }
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                withContext(Dispatchers.Main) { isStudentFreshLoading = false }
+                android.util.Log.w("MainGateway", "Student profile refresh warning: ${e.message}")
+              }
+            }
+
+            // Priority 2: Student-only financial & complaint tables (filtered by student_id)
+            if (studentId.isNotBlank()) {
+              launch(Dispatchers.IO) {
+                try {
+                  val historyJob = async { SupabaseRepository.fetchPaymentHistory(studentId) }
+                  val verifyJob = async { SupabaseRepository.fetchPaymentVerifications(studentId) }
+                  val incomeJob = async { SupabaseRepository.fetchIncomeRecords(studentId) }
+                  val remoteHistory = historyJob.await()
+                  val remoteVerifications = verifyJob.await()
+                  val remoteIncome = incomeJob.await()
+                  withContext(Dispatchers.Main) {
+                    paymentHistoryList.clear()
+                    paymentHistoryList.addAll(remoteHistory)
+                    paymentVerificationsList.clear()
+                    paymentVerificationsList.addAll(remoteVerifications)
+                    incomeList.clear()
+                    incomeList.addAll(remoteIncome)
+                    isStudentPaymentLoading = false
+                  }
+                } catch (e: CancellationException) {
+                  throw e
+                } catch (e: Exception) {
+                  withContext(Dispatchers.Main) { isStudentPaymentLoading = false }
+                  android.util.Log.w("MainGateway", "Student payment refresh warning: ${e.message}")
+                }
+              }
+
+              launch(Dispatchers.IO) {
+                try {
+                  val remoteComplaints = SupabaseRepository.fetchComplaints(studentId)
+                  withContext(Dispatchers.Main) {
+                    complaintsList.removeAll { comp ->
+                      comp.studentId != studentId && (comp.studentId.isNotBlank() || comp.studentName != activeStudent.name)
+                    }
+                    remoteComplaints.forEach { remote ->
+                      val idx = complaintsList.indexOfFirst { it.id == remote.id }
+                      if (idx != -1) complaintsList[idx] = remote else complaintsList.add(0, remote)
+                    }
+                  }
+                } catch (e: CancellationException) {
+                  throw e
+                } catch (e: Exception) {
+                  android.util.Log.w("MainGateway", "Student complaints refresh warning: ${e.message}")
+                }
+              }
+            }
+
+            // Priority 3: Shared PG information tables (each updates UI independently)
+            launch(Dispatchers.IO) {
+              try {
+                val remoteWifi = SupabaseRepository.fetchWifiInfo()
+                if (remoteWifi != null) {
+                  withContext(Dispatchers.Main) { wifiInfo = remoteWifi }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteAnnouncements = SupabaseRepository.fetchAnnouncements()
+                withContext(Dispatchers.Main) {
+                  if (remoteAnnouncements.isNotEmpty() || announcementsList.isEmpty()) {
+                    announcementsList.clear()
+                    announcementsList.addAll(remoteAnnouncements)
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteSettings = SupabaseRepository.fetchPaymentSettings()
+                withContext(Dispatchers.Main) {
+                  paymentSettings = remoteSettings
+                  if (remoteSettings.supportPhone.isNotBlank()) {
+                    supportInfo = supportInfo.copy(
+                      phoneNumber = remoteSettings.supportPhone,
+                      whatsappNumber = remoteSettings.supportPhone
+                    )
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteRooms = SupabaseRepository.fetchRooms()
+                if (remoteRooms.isNotEmpty()) {
+                  withContext(Dispatchers.Main) {
+                    remoteRooms.forEach { remote ->
+                      val idx = roomsList.indexOfFirst { it.number.equals(remote.number, ignoreCase = true) && it.pgCategory == remote.pgCategory }
+                      if (idx != -1) roomsList[idx] = remote else roomsList.add(remote)
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteGallery = SupabaseRepository.fetchGallery()
+                if (remoteGallery.isNotEmpty()) {
+                  withContext(Dispatchers.Main) {
+                    remoteGallery.forEach { remote ->
+                      val idx = galleryList.indexOfFirst { it.id == remote.id }
+                      if (idx != -1) galleryList[idx] = remote else galleryList.add(0, remote)
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteHostels = SupabaseRepository.fetchHostels()
+                withContext(Dispatchers.Main) {
+                  if (hostelsList.isEmpty() || remoteHostels.isNotEmpty()) {
+                    hostelsList.clear()
+                    if (remoteHostels.isNotEmpty()) {
+                      hostelsList.addAll(remoteHostels)
+                    } else {
+                      hostelsList.addAll(
+                        listOf(
+                          Hostel(id = "HST_BOYS_1", name = "Sri Vinayaka Boys PG Main", category = "Boys PG", numberOfFloors = 4),
+                          Hostel(id = "HST_GIRLS_1", name = "Sri Vinayaka Girls PG Main", category = "Girls PG", numberOfFloors = 3)
+                        )
+                      )
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            initialSeedingDone = true
+          } else {
+            isStudentFreshLoading = false
+            isStudentPaymentLoading = false
+          }
+
+          val pollInterval = if (SupabaseRealtimeClient.isConnected.value) 10_000L else 5_000L
+          delay(pollInterval)
+        }
+      }
+
+      "admin_app" -> {
+        while (isActive && currentPortal == "admin_app") {
+          if (hasNetworkConnectivity()) {
+            launch(Dispatchers.IO) {
+              try {
+                val remoteSettings = SupabaseRepository.fetchPaymentSettings()
+                withContext(Dispatchers.Main) {
+                  paymentSettings = remoteSettings
+                  if (remoteSettings.supportPhone.isNotBlank()) {
+                    supportInfo = supportInfo.copy(
+                      phoneNumber = remoteSettings.supportPhone,
+                      whatsappNumber = remoteSettings.supportPhone
+                    )
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteHostels = SupabaseRepository.fetchHostels()
+                withContext(Dispatchers.Main) {
+                  if (hostelsList.isEmpty() || remoteHostels.isNotEmpty()) {
+                    hostelsList.clear()
+                    if (remoteHostels.isNotEmpty()) {
+                      hostelsList.addAll(remoteHostels)
+                    } else {
+                      hostelsList.addAll(
+                        listOf(
+                          Hostel(id = "HST_BOYS_1", name = "Sri Vinayaka Boys PG Main", category = "Boys PG", numberOfFloors = 4),
+                          Hostel(id = "HST_GIRLS_1", name = "Sri Vinayaka Girls PG Main", category = "Girls PG", numberOfFloors = 3)
+                        )
+                      )
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteStudents = SupabaseRepository.fetchStudents()
+                if (remoteStudents.isNotEmpty()) {
+                  withContext(Dispatchers.Main) {
+                    remoteStudents.forEach { remote ->
+                      val idx = studentsList.indexOfFirst { it.id == remote.id }
+                      if (idx != -1) studentsList[idx] = remote else studentsList.add(remote)
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteRooms = SupabaseRepository.fetchRooms()
+                if (remoteRooms.isNotEmpty()) {
+                  withContext(Dispatchers.Main) {
+                    remoteRooms.forEach { remote ->
+                      val idx = roomsList.indexOfFirst { it.number.equals(remote.number, ignoreCase = true) && it.pgCategory == remote.pgCategory }
+                      if (idx != -1) roomsList[idx] = remote else roomsList.add(remote)
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteVerifications = SupabaseRepository.fetchPaymentVerifications()
+                withContext(Dispatchers.Main) {
+                  paymentVerificationsList.clear()
+                  if (remoteVerifications.isNotEmpty()) paymentVerificationsList.addAll(remoteVerifications)
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteHistory = SupabaseRepository.fetchPaymentHistory()
+                withContext(Dispatchers.Main) {
+                  paymentHistoryList.clear()
+                  if (remoteHistory.isNotEmpty()) paymentHistoryList.addAll(remoteHistory)
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteIncome = SupabaseRepository.fetchIncomeRecords()
+                withContext(Dispatchers.Main) {
+                  incomeList.clear()
+                  if (remoteIncome.isNotEmpty()) incomeList.addAll(remoteIncome)
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteComplaints = SupabaseRepository.fetchComplaints()
+                if (remoteComplaints.isNotEmpty()) {
+                  withContext(Dispatchers.Main) {
+                    remoteComplaints.forEach { remote ->
+                      val idx = complaintsList.indexOfFirst { it.id == remote.id }
+                      if (idx != -1) complaintsList[idx] = remote else complaintsList.add(0, remote)
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteAdmins = SupabaseRepository.fetchAdminUsers()
+                withContext(Dispatchers.Main) {
+                  adminUsersList.clear()
+                  adminUsersList.addAll(remoteAdmins)
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteAnnouncements = SupabaseRepository.fetchAnnouncements()
+                if (remoteAnnouncements.isNotEmpty()) {
+                  withContext(Dispatchers.Main) {
+                    remoteAnnouncements.forEach { remote ->
+                      val idx = announcementsList.indexOfFirst { it.id == remote.id }
+                      if (idx != -1) announcementsList[idx] = remote else announcementsList.add(0, remote)
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteWifi = SupabaseRepository.fetchWifiInfo()
+                if (remoteWifi != null) {
+                  withContext(Dispatchers.Main) { wifiInfo = remoteWifi }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteGallery = SupabaseRepository.fetchGallery()
+                if (remoteGallery.isNotEmpty()) {
+                  withContext(Dispatchers.Main) {
+                    remoteGallery.forEach { remote ->
+                      val idx = galleryList.indexOfFirst { it.id == remote.id }
+                      if (idx != -1) galleryList[idx] = remote else galleryList.add(0, remote)
+                    }
+                  }
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteKitchen = SupabaseRepository.fetchKitchenStock()
+                withContext(Dispatchers.Main) {
+                  kitchenStockList.clear()
+                  if (remoteKitchen.isNotEmpty()) kitchenStockList.addAll(remoteKitchen)
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteExpenses = SupabaseRepository.fetchExpenses()
+                withContext(Dispatchers.Main) {
+                  expenseList.clear()
+                  if (remoteExpenses.isNotEmpty()) expenseList.addAll(remoteExpenses)
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            launch(Dispatchers.IO) {
+              try {
+                val remoteGrocery = SupabaseRepository.fetchGroceryItems()
+                withContext(Dispatchers.Main) {
+                  groceryList.clear()
+                  if (remoteGrocery.isNotEmpty()) groceryList.addAll(remoteGrocery)
+                }
+              } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            initialSeedingDone = true
+          }
+          delay(8_000L)
+        }
+      }
+
+      else -> {
+        // Lightweight login screen preload (support phone only — avoids 15-table startup storm)
+        if (hasNetworkConnectivity()) {
+          launch(Dispatchers.IO) {
+            try {
+              val remoteSettings = SupabaseRepository.fetchPaymentSettings()
+              withContext(Dispatchers.Main) {
+                paymentSettings = remoteSettings
+                if (remoteSettings.supportPhone.isNotBlank()) {
+                  supportInfo = supportInfo.copy(
+                    phoneNumber = remoteSettings.supportPhone,
+                    whatsappNumber = remoteSettings.supportPhone
+                  )
+                }
+                initialSeedingDone = true
+              }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+          }
+        }
+      }
+    }
+  }
+
+  // Session Restoration Engine (marks data as loading until fresh Supabase fetch completes)
   LaunchedEffect(Unit) {
     try {
       if (SessionManager.isLoggedIn()) {
         val savedRole = SessionManager.getUserRole()
+        val savedId = SessionManager.getUserId()
+        val savedName = SessionManager.getUserName()
         val savedPhone = SessionManager.getUserPhone()
         val savedJsonStr = SessionManager.getUserJson()
-        android.util.Log.d("MainGateway", "Restoring session for role: $savedRole, phone: $savedPhone")
+        android.util.Log.d("MainGateway", "Restoring session for role: $savedRole, id: $savedId")
 
         if (savedRole == "Student") {
           val cleanPhone = normalizePhone(savedPhone)
-          val matched = studentsList.find { normalizePhone(it.phone) == cleanPhone || it.phone.contains(cleanPhone) }
+          val matched = studentsList.find {
+            (savedId.isNotBlank() && it.id == savedId) ||
+              (cleanPhone.isNotBlank() && normalizePhone(it.phone) == cleanPhone)
+          }
           if (matched != null) {
             currentLoggedInStudent = matched
-          } else if (savedJsonStr.isNotBlank()) {
-            try {
-              val obj = JSONObject(savedJsonStr)
-              val st = Student(
-                id = obj.optString("id", "S101"),
-                name = obj.optString("name", "Student"),
+            isStudentFreshLoading = false
+          } else {
+            // Restore identity only — do NOT fabricate hardcoded status="Paid" or room="102".
+            val restored = try {
+              val obj = if (savedJsonStr.isNotBlank()) JSONObject(savedJsonStr) else JSONObject()
+              Student(
+                id = obj.optString("id", savedId),
+                name = obj.optString("name", savedName.ifBlank { "Student" }),
                 phone = savedPhone,
                 email = obj.optString("email"),
-                room = obj.optString("room", "102"),
-                dept = obj.optString("dept", "General"),
-                status = "Paid",
-                accountStatus = "Active"
+                room = obj.optString("room"),
+                bed = obj.optString("bed"),
+                dept = obj.optString("dept"),
+                pgCategory = obj.optString("pgCategory"),
+                hostelName = obj.optString("hostelName"),
+                status = "",
+                accountStatus = ""
               )
-              currentLoggedInStudent = st
             } catch (e: Exception) {
               android.util.Log.e("MainGateway", "Error parsing saved student JSON", e)
+              Student(
+                id = savedId,
+                name = savedName.ifBlank { "Student" },
+                phone = savedPhone,
+                email = "",
+                room = "",
+                dept = "",
+                status = "",
+                accountStatus = ""
+              )
             }
+            currentLoggedInStudent = restored
+            isStudentFreshLoading = true
+            isStudentPaymentLoading = true
           }
           currentPortal = "student_app"
         } else if (savedRole.contains("Admin")) {
@@ -954,44 +1292,66 @@ fun MainGateway(
           },
           onStudentLoginSuccess = { student ->
             complaintsList.clear()
+            paymentHistoryList.clear()
+            paymentVerificationsList.clear()
+            incomeList.clear()
             currentLoggedInStudent = student
+            isStudentFreshLoading = false
+            isStudentPaymentLoading = true
             currentPortal = "student_app"
           },
           showToast = showToast,
           supportInfo = supportInfo
         )
-        "student_app" -> StudentAppLayout(
-          currentStudent = currentLoggedInStudent ?: studentsList.firstOrNull() ?: Student("S100", "Anil Student", "9381041931", "anil.student@srivinayaka.com", "G305", "Bed 2", "Computer Science", "Paid"),
-          onLogout = {
-            SessionManager.clearSession()
-            currentLoggedInStudent = null
-            complaintsList.clear()
-            currentPortal = "login"
-          },
-          isDarkTheme = isDarkTheme,
-          onThemeToggle = onThemeToggle,
-          showToast = showToast,
-          pgAbout = pgAbout,
-          pgRules = pgRules,
-          complaintsList = complaintsList,
-          breakfastMenu = breakfastMenu,
-          dinnerMenu = dinnerMenu,
-          lunchMenu = lunchMenu,
-          announcementsList = announcementsList,
-          reviewsList = reviewsList,
-          galleryList = galleryList,
-          wifiInfo = wifiInfo,
-          incomeList = incomeList,
-          paymentSettings = paymentSettings,
-          paymentVerificationsList = paymentVerificationsList,
-          paymentHistoryList = paymentHistoryList,
-          supportInfo = supportInfo,
-          studentsList = studentsList,
-          roomsList = roomsList,
-          onStudentUpdated = { updated -> currentLoggedInStudent = updated }
-        )
+        "student_app" -> {
+          val activeStudent = currentLoggedInStudent
+          if (activeStudent == null) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+              CircularProgressIndicator()
+            }
+          } else {
+            StudentAppLayout(
+              currentStudent = activeStudent,
+              onLogout = {
+                SupabaseRealtimeClient.stop()
+                SessionManager.clearSession()
+                currentLoggedInStudent = null
+                isStudentFreshLoading = false
+                isStudentPaymentLoading = false
+                complaintsList.clear()
+                paymentHistoryList.clear()
+                paymentVerificationsList.clear()
+                incomeList.clear()
+                currentPortal = "login"
+              },
+              isDarkTheme = isDarkTheme,
+              onThemeToggle = onThemeToggle,
+              showToast = showToast,
+              pgAbout = pgAbout,
+              pgRules = pgRules,
+              complaintsList = complaintsList,
+              breakfastMenu = breakfastMenu,
+              dinnerMenu = dinnerMenu,
+              lunchMenu = lunchMenu,
+              announcementsList = announcementsList,
+              reviewsList = reviewsList,
+              galleryList = galleryList,
+              wifiInfo = wifiInfo,
+              incomeList = incomeList,
+              paymentSettings = paymentSettings,
+              paymentVerificationsList = paymentVerificationsList,
+              paymentHistoryList = paymentHistoryList,
+              supportInfo = supportInfo,
+              studentsList = studentsList,
+              roomsList = roomsList,
+              isLoading = isStudentFreshLoading || isStudentPaymentLoading,
+              onStudentUpdated = { updated -> currentLoggedInStudent = updated }
+            )
+          }
+        }
         "admin_app" -> AdminAppLayout(
           onLogout = {
+            SupabaseRealtimeClient.stop()
             SessionManager.clearSession()
             currentPortal = "login"
           },
@@ -1311,6 +1671,9 @@ fun CommonLoginScreen(
                         put("room", student.room)
                         put("bed", student.bed)
                         put("dept", student.dept)
+                        put("email", student.email)
+                        put("pgCategory", student.pgCategory)
+                        put("hostelName", student.hostelName)
                         put("role", student.role)
                       }.toString()
                       SessionManager.saveUserSession(
@@ -1594,6 +1957,7 @@ fun StudentAppLayout(
   supportInfo: SupportInfo = SupportInfo(),
   studentsList: List<Student> = emptyList(),
   roomsList: List<Room> = emptyList(),
+  isLoading: Boolean = false,
   onStudentUpdated: (Student) -> Unit = {}
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
@@ -2132,6 +2496,7 @@ fun StudentAppLayout(
             showToast = showToast,
             studentsCount = studentsList.size,
             totalRoomsCount = roomsList.size,
+            isLoading = isLoading,
             breakfastMenu = breakfastMenu,
             dinnerMenu = dinnerMenu,
             lunchMenu = lunchMenu,
@@ -2958,6 +3323,7 @@ fun StudentHomeScreen(
       )
 
       val homePaymentStatus = when {
+        isLoading && paymentHistoryList.isEmpty() && paymentVerificationsList.isEmpty() && incomeList.isEmpty() -> "LOADING"
         isPaid -> "PAID"
         isPendingVerification -> "PENDING"
         isOverdue -> "OVERDUE"
@@ -2965,6 +3331,27 @@ fun StudentHomeScreen(
       }
 
       when (homePaymentStatus) {
+        "LOADING" -> {
+          Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+              CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+              Column {
+                Text("Checking latest fee status…", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text("Syncing live data from Supabase", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+              }
+            }
+          }
+        }
         "PAID" -> {
           Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF2E7D32).copy(alpha = 0.12f)),

@@ -13,13 +13,25 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object SupabaseManager {
     private const val TAG = "SupabaseManager"
     private val client = SupabaseClient.client
+    private val missingTables: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     @Volatile var lastError: String? = null
+
+    fun isTableKnownMissing(tableName: String): Boolean = missingTables.contains(tableName)
+
+    fun markTableMissing(tableName: String) {
+        missingTables.add(tableName)
+    }
+
+    fun clearMissingTables() {
+        missingTables.clear()
+    }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -40,6 +52,9 @@ object SupabaseManager {
     }
 
     suspend fun getTable(tableName: String, queryParams: String = ""): JSONArray = withContext(Dispatchers.IO) {
+        if (missingTables.contains(tableName)) {
+            return@withContext JSONArray()
+        }
         var attempts = 0
         while (attempts < 2) {
             attempts++
@@ -53,7 +68,7 @@ object SupabaseManager {
                 val requestBuilder = Request.Builder()
                     .url(url)
                     .get()
-                
+
                 SupabaseConfig.getHeaders().forEach { (k, v) -> requestBuilder.addHeader(k, v) }
                 val request = requestBuilder.build()
 
@@ -75,13 +90,19 @@ object SupabaseManager {
                             Log.w(TAG, "Server error fetching $tableName: HTTP ${resp.code}")
                         }
                     } else {
-                        if (!bodyStr.contains("PGRST205") && !bodyStr.contains("42703")) {
+                        if (resp.code == 404 || bodyStr.contains("PGRST205")) {
+                            missingTables.add(tableName)
+                            Log.i(TAG, "Table '$tableName' not found on Supabase; skipping repeated polling for this session.")
+                        } else if (!bodyStr.contains("42703")) {
                             Log.w(TAG, "Notice fetching $tableName: HTTP ${resp.code} $bodyStr")
                         }
                         return@withContext JSONArray()
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException || e.javaClass.name.contains("CancellationException")) {
+                    throw e
+                }
                 if (attempts < 2) {
                     delay(400)
                 } else {

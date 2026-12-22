@@ -508,13 +508,138 @@ class VersionAndPaymentLogicTest {
     }
 
     @Test
-    fun checkRemoteUpdateResult_liveMissingRelease_neverReturnsFalseUpdateAvailable() =
+    fun checkRemoteUpdateResult_matchesLiveGitHubV25Release() =
         kotlinx.coroutines.runBlocking {
-            // Current GitHub repo has 0 published releases; must NOT fall back to version.json and return UpdateAvailable.
-            val result = AppUpdateManager.checkRemoteUpdateResult(
+            // Live GitHub repo now has published v2.5 (Build 19) with SriVinayakaPG_v2.5.apk (28.3 MB).
+            val fromV24 = AppUpdateManager.checkRemoteUpdateResult(
                 currentVersionCode = 18,
                 currentVersionName = "2.4"
             )
-            assertFalse(result is UpdateCheckResult.UpdateAvailable)
+            assertTrue(fromV24 is UpdateCheckResult.UpdateAvailable)
+            val cfg = (fromV24 as UpdateCheckResult.UpdateAvailable).config
+            assertEquals("2.5", cfg.versionName)
+            assertEquals(19, cfg.latestVersionCode)
+            assertEquals(
+                "$expectedRepoBase/releases/download/v2.5/SriVinayakaPG_v2.5.apk",
+                cfg.apkUrl
+            )
+
+            // Current v2.5 and prepared v2.6 must report UpToDate (never a false update prompt).
+            val fromV25 = AppUpdateManager.checkRemoteUpdateResult(
+                currentVersionCode = 19,
+                currentVersionName = "2.5"
+            )
+            assertTrue(fromV25 is UpdateCheckResult.UpToDate)
+
+            val fromV26 = AppUpdateManager.checkRemoteUpdateResult(
+                currentVersionCode = 20,
+                currentVersionName = "2.6"
+            )
+            assertTrue(fromV26 is UpdateCheckResult.UpToDate)
         }
+
+    @Test
+    fun v26VersionMatrix_coversAllSevenRequiredScenarios() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AppUpdateManager.resetSessionDismissal()
+
+        val v26ReleaseJson = """
+            {
+              "tag_name": "v2.6",
+              "name": "Sri Vinayaka PG v2.6 (Build 20)",
+              "body": "Supabase performance & freshness improvements",
+              "html_url": "$expectedRepoBase/releases/tag/v2.6",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "SriVinayakaPG_v2.6.apk",
+                  "browser_download_url": "$expectedRepoBase/releases/download/v2.6/SriVinayakaPG_v2.6.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        // Row 1: Installed 2.5 (19) -> Published 2.6 (20) with official APK -> UpdateAvailable
+        val r1 = AppUpdateManager.inspectGitHubReleaseJson(v26ReleaseJson, currentVersionCode = 19, currentVersionName = "2.5")
+        assertTrue(r1 is UpdateCheckResult.UpdateAvailable)
+        val cfg26 = (r1 as UpdateCheckResult.UpdateAvailable).config
+        assertEquals("2.6", cfg26.versionName)
+        assertEquals(20, cfg26.latestVersionCode)
+        assertEquals("$expectedRepoBase/releases/download/v2.6/SriVinayakaPG_v2.6.apk", cfg26.apkUrl)
+
+        // Row 2: Installed 2.5 (19) -> No release (404 / empty) -> never UpdateAvailable
+        assertNull(AppUpdateManager.parseGitHubReleaseJson("{}", currentVersionCode = 19, currentVersionName = "2.5"))
+
+        // Row 3: Installed 2.5 (19) -> Published 2.6 (20) WITHOUT APK -> MissingApkAsset
+        val v26NoApk = """
+            {
+              "tag_name": "v2.6",
+              "name": "Sri Vinayaka PG v2.6 (Build 20)",
+              "html_url": "$expectedRepoBase/releases/tag/v2.6",
+              "draft": false,
+              "prerelease": false,
+              "assets": []
+            }
+        """.trimIndent()
+        val r3 = AppUpdateManager.inspectGitHubReleaseJson(v26NoApk, currentVersionCode = 19, currentVersionName = "2.5")
+        assertTrue(r3 is UpdateCheckResult.MissingApkAsset)
+
+        // Row 4: Installed 2.5 (19) -> Published 2.6 (20), click LATER -> hidden this session, shown again on relaunch
+        assertFalse(AppUpdateManager.wasReleaseDismissed(context, cfg26))
+        AppUpdateManager.markReleaseDismissed(context, cfg26)
+        assertTrue(AppUpdateManager.wasReleaseDismissed(context, cfg26))
+        AppUpdateManager.resetSessionDismissal()
+        assertFalse(AppUpdateManager.wasReleaseDismissed(context, cfg26))
+
+        // Row 5: Installed 2.5 (19) -> UPDATE NOW URL validation & metadata check
+        assertTrue(AppUpdateManager.isValidApkDownloadUrl(cfg26.apkUrl))
+        val prodCert = setOf("aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+        assertTrue(
+            AppUpdateManager.evaluateApkMetadata(
+                expectedPackage = "com.aistudio.srivinayakapg.jfkqwe",
+                installedVersionCode = 19L,
+                installedCerts = prodCert,
+                archivePackage = "com.aistudio.srivinayakapg.jfkqwe",
+                archiveVersionCode = 20L,
+                archiveCerts = prodCert
+            ).first
+        )
+
+        // Row 6: Installed 2.6 (20) -> Published 2.6 (20) -> UpToDate (no prompt)
+        val r6 = AppUpdateManager.inspectGitHubReleaseJson(v26ReleaseJson, currentVersionCode = 20, currentVersionName = "2.6")
+        assertTrue(r6 is UpdateCheckResult.UpToDate)
+
+        // Row 7: Installed 2.6 (20) -> Published 2.7 (21) with APK -> UpdateAvailable
+        val v27ReleaseJson = v26ReleaseJson
+            .replace("v2.6", "v2.7")
+            .replace("Build 20", "Build 21")
+        val r7 = AppUpdateManager.inspectGitHubReleaseJson(v27ReleaseJson, currentVersionCode = 20, currentVersionName = "2.6")
+        assertTrue(r7 is UpdateCheckResult.UpdateAvailable)
+        val cfg27 = (r7 as UpdateCheckResult.UpdateAvailable).config
+        assertEquals("2.7", cfg27.versionName)
+        assertEquals(21, cfg27.latestVersionCode)
+    }
+
+    @Test
+    fun supabaseManager_tracksMissingTablesForSession() {
+        SupabaseManager.clearMissingTables()
+        assertFalse(SupabaseManager.isTableKnownMissing("grocery_inventory"))
+        SupabaseManager.markTableMissing("grocery_inventory")
+        assertTrue(SupabaseManager.isTableKnownMissing("grocery_inventory"))
+        SupabaseManager.clearMissingTables()
+        assertFalse(SupabaseManager.isTableKnownMissing("grocery_inventory"))
+    }
+
+    @Test
+    fun supabaseRealtimeClient_buildsWssUrlCorrectly() {
+        val url = SupabaseRealtimeClient.buildRealtimeWebSocketUrl(
+            supabaseUrl = "https://example.supabase.co/",
+            apiKey = "test-pub-key"
+        )
+        assertEquals(
+            "wss://example.supabase.co/realtime/v1/websocket?apikey=test-pub-key&vsn=1.0.0",
+            url
+        )
+    }
 }

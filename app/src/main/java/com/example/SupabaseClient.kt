@@ -1,6 +1,7 @@
 package com.example
 
 import android.util.Log
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -12,27 +13,28 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * SupabaseClient manager class that provides an OkHttpClient instance
- * with detailed logging for all API requests and responses to help diagnose
- * data persistence and UI display issues.
+ * Shared SupabaseClient manager providing tuned OkHttpClient instances with
+ * connection pooling and debug-only payload logging to avoid buffering large
+ * response bodies in production builds.
  */
 object SupabaseClient {
     private const val TAG = "SupabaseClient"
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val sharedConnectionPool = ConnectionPool(5, 5, TimeUnit.MINUTES)
 
     /**
-     * Custom Interceptor to log detailed information for every Supabase HTTP call:
-     * - Request URL, Method, Headers, Request Body
-     * - Response Status Code, Execution Time, Response Headers, Response Body
-     * - Error diagnostics for HTTP 4xx/5xx responses
+     * Custom Interceptor to log detailed request/response payloads in DEBUG builds only.
+     * In release builds, skips body buffering/cloning to eliminate extra latency and memory churn.
      */
     private class LoggingInterceptor : Interceptor {
         @Throws(IOException::class)
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
-            val startTime = System.currentTimeMillis()
+            if (!BuildConfig.DEBUG) {
+                return chain.proceed(request)
+            }
 
-            // 1. Log Request
+            val startTime = System.currentTimeMillis()
             val requestBodyString = request.body?.let { body ->
                 try {
                     val buffer = Buffer()
@@ -45,7 +47,6 @@ object SupabaseClient {
 
             Log.d(TAG, "--> [REQUEST] ${request.method} ${request.url}")
             request.headers.forEach { (name, value) ->
-                // Mask sensitive authorization key slightly if needed, or print full for debug
                 if (name.equals("apikey", ignoreCase = true) || name.equals("Authorization", ignoreCase = true)) {
                     val masked = if (value.length > 15) "${value.take(10)}...${value.takeLast(4)}" else value
                     Log.d(TAG, "    Header $name: $masked")
@@ -57,7 +58,6 @@ object SupabaseClient {
                 Log.d(TAG, "    Body: $requestBodyString")
             }
 
-            // 2. Execute Call
             val response: Response
             try {
                 response = chain.proceed(request)
@@ -72,30 +72,21 @@ object SupabaseClient {
             }
 
             val duration = System.currentTimeMillis() - startTime
-
-            // 3. Peek/Extract Response Body without consuming stream
             val responseBody = response.body
-            val responseBodyString = try {
-                val source = responseBody?.source()
-                source?.request(Long.MAX_VALUE) // Buffer the entire body
-                val buffer = source?.buffer
-                buffer?.clone()?.readUtf8() ?: ""
-            } catch (e: Exception) {
-                "[Error reading response body: ${e.message}]"
-            }
+            val contentLength = responseBody?.contentLength() ?: -1L
 
-            // 4. Log Response Details
             if (response.isSuccessful) {
-                Log.d(TAG, "<-- [RESPONSE ${response.code}] ${request.method} ${request.url} (${duration}ms)")
-                if (responseBodyString.isNotBlank()) {
-                    Log.d(TAG, "    Response Body: $responseBodyString")
-                }
+                Log.d(TAG, "<-- [RESPONSE ${response.code}] ${request.method} ${request.url} (${duration}ms, ${contentLength}B)")
             } else {
+                val errorSnippet = try {
+                    val source = responseBody?.source()
+                    source?.request(4096)
+                    source?.buffer?.clone()?.readUtf8()?.take(512) ?: ""
+                } catch (e: Exception) {
+                    "[Error reading response body: ${e.message}]"
+                }
                 Log.w(TAG, "<-- [STATUS ${response.code}] ${request.method} ${request.url} (${duration}ms)")
-                Log.w(TAG, "    Response Headers: ${response.headers}")
-                Log.w(TAG, "    Response Error Body: $responseBodyString")
-
-                // Diagnostic guidance based on common Supabase / PostgREST status codes
+                Log.w(TAG, "    Response Error Body: $errorSnippet")
                 when (response.code) {
                     401 -> Log.w(TAG, "    DIAGNOSTIC [401 Unauthorized]: Check Supabase API Key or Auth Token.")
                     403 -> Log.w(TAG, "    DIAGNOSTIC [403 Forbidden]: Row Level Security (RLS) policy may be blocking access/insertion.")
@@ -111,13 +102,27 @@ object SupabaseClient {
     }
 
     /**
-     * Shared OkHttpClient instance configured with detailed LoggingInterceptor.
+     * Shared OkHttpClient instance for all Supabase REST, Storage, Edge Function, and WebSocket calls.
      */
     val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectionPool(sharedConnectionPool)
+        .retryOnConnectionFailure(true)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .addInterceptor(LoggingInterceptor())
+        .build()
+
+    /**
+     * Shared download client derived from [client]'s dispatcher/connection pool with longer read timeout
+     * and no body-logging overhead for large binary APK downloads.
+     */
+    val downloadClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(sharedConnectionPool)
+        .retryOnConnectionFailure(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     /**

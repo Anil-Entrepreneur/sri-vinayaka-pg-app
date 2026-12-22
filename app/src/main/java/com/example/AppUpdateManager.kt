@@ -847,10 +847,7 @@ object AppUpdateManager {
         val apkFile = File(dir, "SriVinayakaPG_update.apk")
 
         return@withContext try {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .build()
+            val client = SupabaseClient.downloadClient
 
             val request = Request.Builder()
                 .url(downloadUrl)

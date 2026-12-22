@@ -1,13 +1,13 @@
 {
-  "version": "2.5",
-  "versionName": "2.5",
-  "versionCode": 19,
-  "latestVersionCode": 19,
+  "version": "2.6",
+  "versionName": "2.6",
+  "versionCode": 20,
+  "latestVersionCode": 20,
   "minimumSupportedVersionCode": 1,
-  "apkFile": "SriVinayakaPG_v2.5.apk",
-  "apkUrl": "https://github.com/Anil-Entrepreneur/sri-vinayaka-pg-app/releases/download/v2.5/SriVinayakaPG_v2.5.apk",
-  "localApkPath": "release-apk/SriVinayakaPG_v2.5.apk",
-  "releaseApkPath": "release-apk/SriVinayakaPG_v2.5_release.apk",
-  "previousApkPath": "release-apk/SriVinayakaPG_v2.4.apk",
-  "releaseNotes": "v2.5 (Build 19): Production release signing guard blocking debug fallback; Verified downloaded APK package ID, version, and signing certificate before install; Safe official GitHub release updates."
+  "apkFile": "SriVinayakaPG_v2.6.apk",
+  "apkUrl": "https://github.com/Anil-Entrepreneur/sri-vinayaka-pg-app/releases/download/v2.6/SriVinayakaPG_v2.6.apk",
+  "localApkPath": "release-apk/SriVinayakaPG_v2.6.apk",
+  "releaseApkPath": "release-apk/SriVinayakaPG_v2.6_release.apk",
+  "previousApkPath": "release-apk/SriVinayakaPG_v2.5.apk",
+  "releaseNotes": "v2.6 (Build 20): Faster Supabase API sync with role-scoped parallel loading, single-student targeted queries, shared connection pooling, debug-only body logging, missing-table skip cache, lifecycle-aware Realtime updates, and accurate loading states instead of stale cached student status."
 }

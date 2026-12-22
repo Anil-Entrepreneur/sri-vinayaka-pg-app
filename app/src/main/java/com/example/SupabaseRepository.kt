@@ -2,11 +2,13 @@ package com.example
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -14,6 +16,9 @@ import org.json.JSONObject
 
 object SupabaseRepository {
     private const val TAG = "SupabaseRepository"
+    private val inFlightStudentsMutex = Mutex()
+    private val inFlightStudents = mutableMapOf<String, CompletableDeferred<List<Student>>>()
+    @Volatile private var resolvedHostelTableName: String? = null
 
     // Helper extensions for safe JSON extraction
     private fun JSONObject.optStringSafe(key: String, default: String = ""): String {
@@ -50,6 +55,53 @@ object SupabaseRepository {
         return default
     }
 
+    private fun parseStudentRow(obj: JSONObject): Student {
+        return Student(
+            id = obj.optStringSafe("id"),
+            name = obj.optStringSafe("name"),
+            phone = obj.optStringSafe("phone"),
+            email = obj.optStringSafe("email"),
+            room = obj.optStringSafe("room"),
+            bed = obj.optStringSafe("bed"),
+            dept = obj.optStringSafe("dept"),
+            status = obj.optStringSafe("status"),
+            joiningDate = obj.optStringSafe("joiningDate", obj.optStringSafe("joining_date")),
+            dob = obj.optStringSafe("dob"),
+            gender = obj.optStringSafe("gender"),
+            aadhaar = obj.optStringSafe("aadhaar"),
+            fatherName = obj.optStringSafe("fatherName", obj.optStringSafe("father_name")),
+            fatherPhone = obj.optStringSafe("fatherPhone", obj.optStringSafe("father_phone")),
+            motherName = obj.optStringSafe("motherName", obj.optStringSafe("mother_name")),
+            emergencyPhone = obj.optStringSafe("emergencyPhone", obj.optStringSafe("emergency_phone")),
+            collegeCompany = obj.optStringSafe("collegeCompany", obj.optStringSafe("college_company")),
+            studentEmployeeId = obj.optStringSafe("studentEmployeeId", obj.optStringSafe("student_employee_id")),
+            villageTown = obj.optStringSafe("villageTown", obj.optStringSafe("village_town")),
+            mandal = obj.optStringSafe("mandal"),
+            district = obj.optStringSafe("district"),
+            state = obj.optStringSafe("state"),
+            country = obj.optStringSafe("country"),
+            pincode = obj.optStringSafe("pincode"),
+            monthlyFee = obj.optStringSafe("monthlyFee", obj.optStringSafe("monthly_fee")),
+            advanceFee = obj.optStringSafe("advanceFee", obj.optStringSafe("advance_fee")),
+            securityDeposit = obj.optStringSafe("securityDeposit", obj.optStringSafe("security_deposit")),
+            additionalCharges = obj.optStringSafe("additionalCharges", obj.optStringSafe("additional_charges")),
+            feeDueDate = obj.optStringSafe("feeDueDate", obj.optStringSafe("fee_due_date")),
+            advanceFeePaid = obj.optBooleanSafe("advanceFeePaid", false),
+            aadhaarDocUploaded = obj.optBooleanSafe("aadhaarDocUploaded", false),
+            bloodGroup = obj.optStringSafe("bloodGroup", obj.optStringSafe("blood_group")),
+            occupation = obj.optStringSafe("occupation"),
+            remarks = obj.optStringSafe("remarks"),
+            password = obj.optStringSafe("password"),
+            pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category")),
+            isFirstLogin = obj.optBooleanSafe("isFirstLogin", false),
+            accountStatus = obj.optStringSafe("accountStatus", obj.optStringSafe("account_status")),
+            role = obj.optStringSafe("role", "Student"),
+            hostelId = obj.optStringSafe("hostel_id"),
+            hostelName = if (obj.has("Hostel_Name") && !obj.isNull("Hostel_Name")) obj.optString("Hostel_Name") else obj.optStringSafe("hostel_name", obj.optStringSafe("hostelName")),
+            floor = obj.optStringSafe("floor")
+        )
+    }
+
     // ==========================================================
     // 1. STUDENTS
     // ==========================================================
@@ -59,63 +111,84 @@ object SupabaseRepository {
             !pgCategory.isNullOrBlank() -> "pg_category=eq.${java.net.URLEncoder.encode(pgCategory.trim(), "UTF-8")}"
             else -> ""
         }
-        val jsonArray = SupabaseManager.getTable("students", queryParams)
-        val list = mutableListOf<Student>()
-        for (i in 0 until jsonArray.length()) {
-            try {
-                val obj = jsonArray.getJSONObject(i)
-                list.add(
-                    Student(
-                        id = obj.optStringSafe("id"),
-                        name = obj.optStringSafe("name"),
-                        phone = obj.optStringSafe("phone"),
-                        email = obj.optStringSafe("email"),
-                        room = obj.optStringSafe("room"),
-                        bed = obj.optStringSafe("bed"),
-                        dept = obj.optStringSafe("dept"),
-                        status = obj.optStringSafe("status"),
-                        joiningDate = obj.optStringSafe("joiningDate", obj.optStringSafe("joining_date")),
-                        dob = obj.optStringSafe("dob"),
-                        gender = obj.optStringSafe("gender"),
-                        aadhaar = obj.optStringSafe("aadhaar"),
-                        fatherName = obj.optStringSafe("fatherName", obj.optStringSafe("father_name")),
-                        fatherPhone = obj.optStringSafe("fatherPhone", obj.optStringSafe("father_phone")),
-                        motherName = obj.optStringSafe("motherName", obj.optStringSafe("mother_name")),
-                        emergencyPhone = obj.optStringSafe("emergencyPhone", obj.optStringSafe("emergency_phone")),
-                        collegeCompany = obj.optStringSafe("collegeCompany", obj.optStringSafe("college_company")),
-                        studentEmployeeId = obj.optStringSafe("studentEmployeeId", obj.optStringSafe("student_employee_id")),
-                        villageTown = obj.optStringSafe("villageTown", obj.optStringSafe("village_town")),
-                        mandal = obj.optStringSafe("mandal"),
-                        district = obj.optStringSafe("district"),
-                        state = obj.optStringSafe("state"),
-                        country = obj.optStringSafe("country"),
-                        pincode = obj.optStringSafe("pincode"),
-                        monthlyFee = obj.optStringSafe("monthlyFee", obj.optStringSafe("monthly_fee")),
-                        advanceFee = obj.optStringSafe("advanceFee", obj.optStringSafe("advance_fee")),
-                        securityDeposit = obj.optStringSafe("securityDeposit", obj.optStringSafe("security_deposit")),
-                        additionalCharges = obj.optStringSafe("additionalCharges", obj.optStringSafe("additional_charges")),
-                        feeDueDate = obj.optStringSafe("feeDueDate", obj.optStringSafe("fee_due_date")),
-                        advanceFeePaid = obj.optBooleanSafe("advanceFeePaid", false),
-                        aadhaarDocUploaded = obj.optBooleanSafe("aadhaarDocUploaded", false),
-                        bloodGroup = obj.optStringSafe("bloodGroup", obj.optStringSafe("blood_group")),
-                        occupation = obj.optStringSafe("occupation"),
-                        remarks = obj.optStringSafe("remarks"),
-                        password = obj.optStringSafe("password"),
-                        pgCategory = obj.optStringSafe("pgCategory", obj.optStringSafe("pg_category")),
-                        isFirstLogin = obj.optBooleanSafe("isFirstLogin", false),
-                        accountStatus = obj.optStringSafe("accountStatus", obj.optStringSafe("account_status")),
-                        role = obj.optStringSafe("role", "Student"),
-                        hostelId = obj.optStringSafe("hostel_id"),
-                        hostelName = if (obj.has("Hostel_Name") && !obj.isNull("Hostel_Name")) obj.optString("Hostel_Name") else obj.optStringSafe("hostel_name", obj.optStringSafe("hostelName")),
-                        floor = obj.optStringSafe("floor")
-                    )
-                )
-            } catch (e: Exception) {
-            if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
-                Log.e(TAG, "Error parsing Student row $i", e)
+        val key = queryParams.ifBlank { "__ALL__" }
+
+        val existing: CompletableDeferred<List<Student>>?
+        val created: CompletableDeferred<List<Student>>?
+        inFlightStudentsMutex.withLock {
+            val found = inFlightStudents[key]
+            if (found != null && found.isActive) {
+                existing = found
+                created = null
+            } else {
+                existing = null
+                created = CompletableDeferred<List<Student>>().also { inFlightStudents[key] = it }
             }
         }
-        return list
+        if (existing != null) {
+            return existing.await()
+        }
+
+        val deferred = created!!
+        return try {
+            val jsonArray = SupabaseManager.getTable("students", queryParams)
+            val list = mutableListOf<Student>()
+            for (i in 0 until jsonArray.length()) {
+                try {
+                    list.add(parseStudentRow(jsonArray.getJSONObject(i)))
+                } catch (e: Exception) {
+                    if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                    Log.e(TAG, "Error parsing Student row $i", e)
+                }
+            }
+            deferred.complete(list)
+            list
+        } catch (e: Exception) {
+            deferred.completeExceptionally(e)
+            throw e
+        } finally {
+            inFlightStudentsMutex.withLock {
+                if (inFlightStudents[key] === deferred) {
+                    inFlightStudents.remove(key)
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches a single student row directly from Supabase by id (or phone fallback),
+     * avoiding downloading the entire students table on Student Portal startup/refresh.
+     */
+    suspend fun fetchStudentByIdOrPhone(studentId: String, phone: String): Student? {
+        val cleanId = studentId.trim()
+        if (cleanId.isNotBlank()) {
+            val encodedId = java.net.URLEncoder.encode(cleanId, "UTF-8")
+            val byId = SupabaseManager.getTable("students", "id=eq.$encodedId&limit=1")
+            if (byId.length() > 0) {
+                return try {
+                    parseStudentRow(byId.getJSONObject(0))
+                } catch (e: Exception) {
+                    if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                    Log.e(TAG, "Error parsing Student row by id", e)
+                    null
+                }
+            }
+        }
+
+        val digits = phone.filter { it.isDigit() }.takeLast(10)
+        if (digits.length >= 6) {
+            val byPhone = SupabaseManager.getTable("students", "phone=ilike.%$digits%&limit=1")
+            if (byPhone.length() > 0) {
+                return try {
+                    parseStudentRow(byPhone.getJSONObject(0))
+                } catch (e: Exception) {
+                    if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
+                    Log.e(TAG, "Error parsing Student row by phone", e)
+                    null
+                }
+            }
+        }
+        return null
     }
 
     private fun parseStudentFromJsonObject(obj: JSONObject, fallbackPhone: String): Student {
@@ -607,8 +680,11 @@ object SupabaseRepository {
     // ==========================================================
     // 4. INCOME / PAYMENTS
     // ==========================================================
-    suspend fun fetchIncomeRecords(): List<IncomeRecord> {
-        val jsonArray = SupabaseManager.getTable("income")
+    suspend fun fetchIncomeRecords(studentId: String? = null): List<IncomeRecord> {
+        val queryParams = if (!studentId.isNullOrBlank()) {
+            "student_id=eq.${java.net.URLEncoder.encode(studentId.trim(), "UTF-8")}"
+        } else ""
+        val jsonArray = SupabaseManager.getTable("income", queryParams)
         val list = mutableListOf<IncomeRecord>()
         for (i in 0 until jsonArray.length()) {
             try {
@@ -1320,7 +1396,7 @@ object SupabaseRepository {
                 .addHeader("apikey", SupabaseConfig.apiKey)
                 .addHeader("Authorization", "Bearer ${SupabaseConfig.apiKey}")
 
-            val client = okhttp3.OkHttpClient()
+            val client = SupabaseClient.client
             val response = client.newCall(requestBuilder.build()).execute()
             response.use { resp ->
                 if (resp.isSuccessful) {
@@ -1726,13 +1802,22 @@ object SupabaseRepository {
     suspend fun fetchHostels(): List<Hostel> {
         val list = mutableListOf<Hostel>()
         try {
-            // First check user's Add_Hostel table, then lowercase add_hostel, then hostels
-            var jsonArray = SupabaseManager.getTable("Add_Hostel")
-            if (jsonArray.length() == 0) {
-                jsonArray = SupabaseManager.getTable("add_hostel")
-            }
-            if (jsonArray.length() == 0) {
-                jsonArray = SupabaseManager.getTable("hostels")
+            val preferred = resolvedHostelTableName
+            var jsonArray = if (preferred != null) {
+                SupabaseManager.getTable(preferred)
+            } else {
+                val candidates = listOf("Add_Hostel", "add_hostel", "hostels")
+                var found = JSONArray()
+                for (name in candidates) {
+                    if (SupabaseManager.isTableKnownMissing(name)) continue
+                    val res = SupabaseManager.getTable(name)
+                    if (!SupabaseManager.isTableKnownMissing(name)) {
+                        resolvedHostelTableName = name
+                        found = res
+                        break
+                    }
+                }
+                found
             }
             for (i in 0 until jsonArray.length()) {
                 val obj = jsonArray.getJSONObject(i)
@@ -1909,13 +1994,14 @@ object SupabaseRepository {
                 .addHeader("Content-Type", "application/json")
                 .build()
 
-            val client = OkHttpClient()
-            val response = client.newCall(request).execute()
-            val responseBodyStr = response.body?.string().orEmpty()
-
-            if (!response.isSuccessful) {
-                Log.w(TAG, "R2 Edge Function returned HTTP ${response.code}: $responseBodyStr")
-                return@withContext Pair("", "R2 Edge Function HTTP ${response.code}: $responseBodyStr")
+            val client = SupabaseClient.client
+            val responseBodyStr = client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "R2 Edge Function returned HTTP ${response.code}: $body")
+                    return@withContext Pair("", "R2 Edge Function HTTP ${response.code}: $body")
+                }
+                body
             }
 
             val jsonRes = JSONObject(responseBodyStr)
@@ -1933,14 +2019,15 @@ object SupabaseRepository {
                 .addHeader("Content-Type", mimeType)
                 .build()
 
-            val r2Response = client.newCall(r2PutRequest).execute()
-            if (r2Response.isSuccessful || r2Response.code in 200..299) {
-                Log.d(TAG, "Successfully uploaded image directly to Cloudflare R2: $imagePath")
-                Pair(imagePath, null)
-            } else {
-                val r2Err = "Cloudflare R2 direct upload failed with HTTP ${r2Response.code}"
-                Log.e(TAG, r2Err)
-                Pair("", r2Err)
+            client.newCall(r2PutRequest).execute().use { r2Response ->
+                if (r2Response.isSuccessful || r2Response.code in 200..299) {
+                    Log.d(TAG, "Successfully uploaded image directly to Cloudflare R2: $imagePath")
+                    Pair(imagePath, null)
+                } else {
+                    val r2Err = "Cloudflare R2 direct upload failed with HTTP ${r2Response.code}"
+                    Log.e(TAG, r2Err)
+                    Pair("", r2Err)
+                }
             }
         } catch (e: Exception) {
             if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
@@ -1972,15 +2059,15 @@ object SupabaseRepository {
                 .addHeader("Content-Type", "application/json")
                 .build()
 
-            val client = OkHttpClient()
-            val response = client.newCall(request).execute()
-            val responseBodyStr = response.body?.string().orEmpty()
-
-            if (response.isSuccessful) {
-                val jsonRes = JSONObject(responseBodyStr)
-                jsonRes.optString("view_url", imagePath)
-            } else {
-                imagePath
+            val client = SupabaseClient.client
+            client.newCall(request).execute().use { response ->
+                val responseBodyStr = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val jsonRes = JSONObject(responseBodyStr)
+                    jsonRes.optString("view_url", imagePath)
+                } else {
+                    imagePath
+                }
             }
         } catch (e: Exception) {
             if (e is CancellationException || e.javaClass.name.contains("CancellationException")) throw e
@@ -2013,7 +2100,7 @@ object SupabaseRepository {
                 .addHeader("Content-Type", "application/json")
                 .build()
 
-            val client = OkHttpClient()
+            val client = SupabaseClient.client
             val response = client.newCall(request).execute()
             response.use { resp ->
                 if (resp.isSuccessful) {
@@ -2078,9 +2165,12 @@ object SupabaseRepository {
         return uploadPaymentScreenshotResult(context, uriStr, studentId, paymentMonth).first
     }
 
-    suspend fun fetchPaymentVerifications(): List<PaymentVerification> {
+    suspend fun fetchPaymentVerifications(studentId: String? = null): List<PaymentVerification> {
         return try {
-            val jsonArray = SupabaseManager.getTable("payment_verifications")
+            val queryParams = if (!studentId.isNullOrBlank()) {
+                "student_id=eq.${java.net.URLEncoder.encode(studentId.trim(), "UTF-8")}"
+            } else ""
+            val jsonArray = SupabaseManager.getTable("payment_verifications", queryParams)
             val list = mutableListOf<PaymentVerification>()
             for (i in 0 until jsonArray.length()) {
                 val obj = jsonArray.getJSONObject(i)
@@ -2186,9 +2276,12 @@ object SupabaseRepository {
         return savePaymentVerificationResult(pv).first
     }
 
-    suspend fun fetchPaymentHistory(): List<PaymentHistoryRecord> {
+    suspend fun fetchPaymentHistory(studentId: String? = null): List<PaymentHistoryRecord> {
         return try {
-            val jsonArray = SupabaseManager.getTable("payment_history")
+            val queryParams = if (!studentId.isNullOrBlank()) {
+                "student_id=eq.${java.net.URLEncoder.encode(studentId.trim(), "UTF-8")}"
+            } else ""
+            val jsonArray = SupabaseManager.getTable("payment_history", queryParams)
             val list = mutableListOf<PaymentHistoryRecord>()
             for (i in 0 until jsonArray.length()) {
                 val obj = jsonArray.getJSONObject(i)
