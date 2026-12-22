@@ -342,21 +342,50 @@ class VersionAndPaymentLogicTest {
     }
 
     @Test
-    fun dismissedRelease_isRememberedPerVersionOnly() {
+    fun laterButton_dismissesForCurrentSessionOnly_notPermanently() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val v24 = AppUpdateConfig(
-            latestVersionCode = 18,
+        val prefs = context.getSharedPreferences("app_update_prefs", Context.MODE_PRIVATE)
+        // Seed a legacy permanent dismissal flag to confirm it is cleared automatically.
+        prefs.edit().putString("dismissed_release_key", "2.5_19").commit()
+
+        AppUpdateManager.resetSessionDismissal()
+        val v25 = AppUpdateConfig(
+            latestVersionCode = 19,
             minimumSupportedVersionCode = 1,
-            versionName = "2.4",
-            apkUrl = "$expectedRepoBase/releases/download/v2.4/SriVinayakaPG_v2.4.apk",
+            versionName = "2.5",
+            apkUrl = "$expectedRepoBase/releases/download/v2.5/SriVinayakaPG_v2.5.apk",
             releaseNotes = "Update"
         )
-        val v25 = v24.copy(latestVersionCode = 19, versionName = "2.5")
 
-        assertFalse(AppUpdateManager.wasReleaseDismissed(context, v24))
-        AppUpdateManager.markReleaseDismissed(context, v24)
-        assertTrue(AppUpdateManager.wasReleaseDismissed(context, v24))
+        // 1. Older installed version shows popup (legacy SharedPreferences flag ignored & cleared).
         assertFalse(AppUpdateManager.wasReleaseDismissed(context, v25))
+        assertFalse(prefs.contains("dismissed_release_key"))
+
+        // 2. Clicking Later closes popup for the current session only.
+        AppUpdateManager.markReleaseDismissed(context, v25)
+        assertTrue(AppUpdateManager.wasReleaseDismissed(context, v25))
+        assertFalse(prefs.contains("dismissed_release_key"))
+
+        // 3. Relaunching the app (fresh session memory) shows the popup again.
+        AppUpdateManager.resetSessionDismissal()
+        assertFalse(AppUpdateManager.wasReleaseDismissed(context, v25))
+    }
+
+    @Test
+    fun versionCode_isPrimaryComparison() {
+        val v25 = AppUpdateConfig(
+            latestVersionCode = 19,
+            minimumSupportedVersionCode = 1,
+            versionName = "2.5",
+            apkUrl = "$expectedRepoBase/releases/download/v2.5/SriVinayakaPG_v2.5.apk",
+            releaseNotes = "Update"
+        )
+        // 18 < 19 -> show popup
+        assertTrue(AppUpdateManager.shouldPromptUpdate(v25, currentVersionCode = 18, currentVersionName = "2.4"))
+        // 19 == 19 -> do not show popup (even if versionName differs)
+        assertFalse(AppUpdateManager.shouldPromptUpdate(v25, currentVersionCode = 19, currentVersionName = "2.4"))
+        // 20 > 19 -> do not show popup (even if versionName differs)
+        assertFalse(AppUpdateManager.shouldPromptUpdate(v25, currentVersionCode = 20, currentVersionName = "2.4"))
     }
 
     @Test
@@ -401,6 +430,68 @@ class VersionAndPaymentLogicTest {
     }
 
     @Test
+    fun isValidApkHttpResponse_rejectsHtmlAnd404AndAcceptsApk() {
+        assertTrue(AppUpdateManager.isValidApkHttpResponse(200, "application/vnd.android.package-archive"))
+        assertTrue(AppUpdateManager.isValidApkHttpResponse(200, "application/octet-stream"))
+        assertTrue(AppUpdateManager.isValidApkHttpResponse(206, "application/octet-stream", byteArrayOf(0x50, 0x4B)))
+        assertFalse(AppUpdateManager.isValidApkHttpResponse(404, "text/plain; charset=utf-8"))
+        assertFalse(AppUpdateManager.isValidApkHttpResponse(200, "text/html; charset=utf-8"))
+        assertFalse(AppUpdateManager.isValidApkHttpResponse(200, "text/plain"))
+        assertFalse(AppUpdateManager.isValidApkHttpResponse(200, "application/json"))
+        assertFalse(AppUpdateManager.isValidApkHttpResponse(200, "application/octet-stream", byteArrayOf(0x3C, 0x68))) // "<h"
+    }
+
+    @Test
+    fun evaluateApkMetadata_acceptsValidProductionSignedApkAndRejectsMismatches() {
+        val prodCert = setOf("aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+        val otherCert = setOf("1111111111111111111111111111111111111111111111111111111111111111")
+
+        // Valid production-signed upgrade
+        val valid = AppUpdateManager.evaluateApkMetadata(
+            expectedPackage = "com.aistudio.srivinayakapg.jfkqwe",
+            installedVersionCode = 18L,
+            installedCerts = prodCert,
+            archivePackage = "com.aistudio.srivinayakapg.jfkqwe",
+            archiveVersionCode = 19L,
+            archiveCerts = prodCert
+        )
+        assertTrue(valid.first)
+
+        // Wrong package ID rejected
+        val wrongPkg = AppUpdateManager.evaluateApkMetadata(
+            expectedPackage = "com.aistudio.srivinayakapg.jfkqwe",
+            installedVersionCode = 18L,
+            installedCerts = prodCert,
+            archivePackage = "com.example.otherapp",
+            archiveVersionCode = 19L,
+            archiveCerts = prodCert
+        )
+        assertFalse(wrongPkg.first)
+
+        // Downgrade rejected
+        val downgrade = AppUpdateManager.evaluateApkMetadata(
+            expectedPackage = "com.aistudio.srivinayakapg.jfkqwe",
+            installedVersionCode = 19L,
+            installedCerts = prodCert,
+            archivePackage = "com.aistudio.srivinayakapg.jfkqwe",
+            archiveVersionCode = 18L,
+            archiveCerts = prodCert
+        )
+        assertFalse(downgrade.first)
+
+        // Mismatched signing cert rejected
+        val badSig = AppUpdateManager.evaluateApkMetadata(
+            expectedPackage = "com.aistudio.srivinayakapg.jfkqwe",
+            installedVersionCode = 18L,
+            installedCerts = prodCert,
+            archivePackage = "com.aistudio.srivinayakapg.jfkqwe",
+            archiveVersionCode = 19L,
+            archiveCerts = otherCert
+        )
+        assertFalse(badSig.first)
+    }
+
+    @Test
     fun verifyDownloadedApk_rejectsMissingAndInvalidFiles() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val missing = java.io.File(context.cacheDir, "does_not_exist.apk")
@@ -415,4 +506,15 @@ class VersionAndPaymentLogicTest {
             fakeHtml.delete()
         }
     }
+
+    @Test
+    fun checkRemoteUpdateResult_liveMissingRelease_neverReturnsFalseUpdateAvailable() =
+        kotlinx.coroutines.runBlocking {
+            // Current GitHub repo has 0 published releases; must NOT fall back to version.json and return UpdateAvailable.
+            val result = AppUpdateManager.checkRemoteUpdateResult(
+                currentVersionCode = 18,
+                currentVersionName = "2.4"
+            )
+            assertFalse(result is UpdateCheckResult.UpdateAvailable)
+        }
 }

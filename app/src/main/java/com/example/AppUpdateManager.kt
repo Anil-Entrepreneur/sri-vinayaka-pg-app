@@ -83,6 +83,10 @@ object AppUpdateManager {
     private const val PREFS_NAME = "app_update_prefs"
     private const val KEY_DISMISSED_KEY = "dismissed_release_key"
 
+    // Session-only dismissal (never persisted permanently across app restarts).
+    @Volatile
+    private var dismissedThisSessionKey: String? = null
+
     private val TRUSTED_HOSTS = setOf(
         "github.com",
         "www.github.com",
@@ -170,21 +174,49 @@ object AppUpdateManager {
         return "${cleanName}_${config.latestVersionCode}"
     }
 
+    /**
+     * Checks whether the update was dismissed during the current app session only.
+     * Clears any legacy permanent dismissal flag saved by older app versions.
+     */
     fun wasReleaseDismissed(context: Context, config: AppUpdateConfig): Boolean {
         if (config.isMandatory) return false
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val dismissed = prefs.getString(KEY_DISMISSED_KEY, null)
-        return dismissed == releaseIdentifier(config)
+        clearLegacyPermanentDismissal(context)
+        return dismissedThisSessionKey == releaseIdentifier(config)
     }
 
+    /**
+     * Suppresses the popup for the remainder of the current app session only.
+     * Closing and reopening the app will check and display the update popup again.
+     */
     fun markReleaseDismissed(context: Context, config: AppUpdateConfig) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_DISMISSED_KEY, releaseIdentifier(config)).apply()
+        clearLegacyPermanentDismissal(context)
+        if (!config.isMandatory) {
+            dismissedThisSessionKey = releaseIdentifier(config)
+        }
+    }
+
+    /**
+     * Resets in-memory session dismissal (used on fresh launch/tests).
+     */
+    internal fun resetSessionDismissal() {
+        dismissedThisSessionKey = null
+    }
+
+    private fun clearLegacyPermanentDismissal(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.contains(KEY_DISMISSED_KEY)) {
+                prefs.edit().remove(KEY_DISMISSED_KEY).apply()
+            }
+        } catch (_: Exception) {
+            // Non-fatal cleanup
+        }
     }
 
     /**
      * Checks whether the remote release is strictly newer than the installed app version.
-     * Uses both versionCode and semantic versionName comparison; never prompts on equal/older versions.
+     * Uses versionCode as the primary comparison; falls back to semver versionName only when
+     * no valid remote versionCode is provided.
      */
     fun shouldPromptUpdate(
         config: AppUpdateConfig,
@@ -192,14 +224,11 @@ object AppUpdateManager {
         currentVersionName: String = BuildConfig.VERSION_NAME
     ): Boolean {
         val hasValidCode = config.latestVersionCode > 0
+        if (hasValidCode) {
+            return currentVersionCode < config.latestVersionCode
+        }
         val hasValidName = config.versionName.isNotBlank() && parseVersionParts(config.versionName).isNotEmpty()
-        if (!hasValidCode && !hasValidName) return false
-
-        val isCodeNewer = hasValidCode && currentVersionCode < config.latestVersionCode
-        val isNameNewer = hasValidName && isOlderVersion(currentVersionName, config.versionName)
-
-        // If remote provides a versionCode equal or lower than installed, only treat as newer if semver is strictly higher.
-        return isCodeNewer || isNameNewer
+        return hasValidName && isOlderVersion(currentVersionName, config.versionName)
     }
 
     /**
@@ -577,59 +606,108 @@ object AppUpdateManager {
     }
 
     /**
-     * Checks GitHub (`Anil-Entrepreneur/sri-vinayaka-pg-app`) for the latest published release (no tokens).
-     * Returns a typed [UpdateCheckResult] distinguishing up-to-date, missing APK assets, and unavailable/offline states.
+     * Validates an HTTP response represents an actual APK binary download rather than an HTML/text 404 or JSON error.
+     */
+    internal fun isValidApkHttpResponse(
+        httpCode: Int,
+        contentType: String?,
+        firstTwoBytes: ByteArray? = null
+    ): Boolean {
+        if (httpCode !in 200..299) return false
+        val ct = contentType.orEmpty().lowercase()
+        if (ct.contains("text/html") || ct.contains("text/plain") || ct.contains("application/json")) {
+            return false
+        }
+        if (firstTwoBytes != null && firstTwoBytes.size >= 2) {
+            // Valid APK files are ZIP archives starting with magic bytes "PK" (0x50, 0x4B).
+            return firstTwoBytes[0] == 0x50.toByte() && firstTwoBytes[1] == 0x4B.toByte()
+        }
+        return true
+    }
+
+    /**
+     * Verifies the GitHub release APK URL is actually reachable and returns a valid APK (not a 404 page).
+     * Uses HEAD first, falling back to a 2-byte Range GET to inspect the APK/ZIP "PK" magic header.
+     */
+    internal fun verifyRemoteApkUrlReachable(apkUrl: String): Boolean {
+        if (!isValidApkDownloadUrl(apkUrl)) return false
+        return try {
+            val headRequest = Request.Builder()
+                .url(apkUrl)
+                .head()
+                .header("User-Agent", "SriVinayakaPG-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            httpClient.newCall(headRequest).execute().use { response ->
+                val contentLength = response.header("Content-Length")?.toLongOrNull() ?: -1L
+                val ct = response.header("Content-Type")
+                if (response.isSuccessful && isValidApkHttpResponse(response.code, ct) && (contentLength < 0 || contentLength > 0)) {
+                    return true
+                }
+                if (response.code == 404 || response.code == 410) {
+                    return false
+                }
+            }
+
+            // Fallback: 2-byte Range GET to verify the endpoint serves a real APK (ZIP "PK" header)
+            val rangeRequest = Request.Builder()
+                .url(apkUrl)
+                .get()
+                .header("Range", "bytes=0-1")
+                .header("User-Agent", "SriVinayakaPG-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            httpClient.newCall(rangeRequest).execute().use { response ->
+                val headerBytes = ByteArray(2)
+                val read = response.body?.byteStream()?.read(headerBytes) ?: -1
+                val sample = if (read >= 2) headerBytes else null
+                isValidApkHttpResponse(response.code, response.header("Content-Type"), sample)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Checks GitHub (`Anil-Entrepreneur/sri-vinayaka-pg-app`) for a published, non-draft, non-prerelease release.
+     * Never falls back to `version.json` alone to prompt an update when no published release or reachable APK exists.
      */
     suspend fun checkRemoteUpdateResult(
         currentVersionCode: Int = BuildConfig.VERSION_CODE,
         currentVersionName: String = BuildConfig.VERSION_NAME
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
-        // 1. Primary: GitHub Releases API (latest published non-draft, non-prerelease release)
         val releaseBody = fetchUrlBody(GITHUB_RELEASES_LATEST_URL, isGitHubApi = true)
-        if (!releaseBody.isNullOrBlank()) {
-            val versionAssetUrl = findVersionJsonAssetUrl(releaseBody)
-            val assetManifest = versionAssetUrl?.let { url ->
-                fetchUrlBody(url)?.let { parseVersionManifestJson(it, currentVersionCode) }
-            }
-            // If no version.json asset was attached, optionally enrich from main/version.json only when versions match.
-            val enrichmentManifest = assetManifest ?: fetchUrlBody(GITHUB_VERSION_URL)?.let {
-                parseVersionManifestJson(it, currentVersionCode)
-            }
-            val result = inspectGitHubReleaseJson(
-                bodyStr = releaseBody,
-                versionManifestOverride = enrichmentManifest,
-                currentVersionCode = currentVersionCode,
-                currentVersionName = currentVersionName
+        if (releaseBody.isNullOrBlank()) {
+            return@withContext UpdateCheckResult.Unavailable(
+                "No published GitHub release is available yet."
             )
-            if (result !is UpdateCheckResult.Unavailable) {
-                return@withContext result
+        }
+
+        val versionAssetUrl = findVersionJsonAssetUrl(releaseBody)
+        val assetManifest = versionAssetUrl?.let { url ->
+            fetchUrlBody(url)?.let { parseVersionManifestJson(it, currentVersionCode) }
+        }
+        // Only enrich versionCode/minimumSupportedVersionCode from main/version.json if its version matches the release tag.
+        val enrichmentManifest = assetManifest ?: fetchUrlBody(GITHUB_VERSION_URL)?.let {
+            parseVersionManifestJson(it, currentVersionCode)
+        }
+
+        val result = inspectGitHubReleaseJson(
+            bodyStr = releaseBody,
+            versionManifestOverride = enrichmentManifest,
+            currentVersionCode = currentVersionCode,
+            currentVersionName = currentVersionName
+        )
+
+        if (result is UpdateCheckResult.UpdateAvailable) {
+            val isReachable = verifyRemoteApkUrlReachable(result.config.apkUrl)
+            if (!isReachable) {
+                return@withContext UpdateCheckResult.MissingApkAsset(
+                    versionName = result.config.versionName,
+                    message = "Update v${result.config.versionName} is not yet published for download. Please try again later."
+                )
             }
         }
 
-        // 2. Fallback: raw GitHub version.json (then existing Supabase Storage URL if unreachable)
-        for (endpoint in listOf(GITHUB_VERSION_URL, SUPABASE_VERSION_URL)) {
-            val bodyStr = fetchUrlBody(endpoint)
-            if (!bodyStr.isNullOrBlank()) {
-                val manifest = parseVersionManifestJson(bodyStr, currentVersionCode) ?: continue
-                val isNewer = shouldPromptUpdate(manifest, currentVersionCode, currentVersionName)
-                if (!isNewer) {
-                    return@withContext UpdateCheckResult.UpToDate(
-                        latestVersionName = manifest.versionName,
-                        latestVersionCode = manifest.latestVersionCode
-                    )
-                }
-                return@withContext if (isValidApkDownloadUrl(manifest.apkUrl)) {
-                    UpdateCheckResult.UpdateAvailable(manifest)
-                } else {
-                    UpdateCheckResult.MissingApkAsset(
-                        versionName = manifest.versionName,
-                        message = "Update v${manifest.versionName} is listed, but no valid APK download URL is configured."
-                    )
-                }
-            }
-        }
-
-        UpdateCheckResult.Unavailable("Could not reach GitHub releases or version manifest.")
+        result
     }
 
     /**
@@ -684,6 +762,32 @@ object AppUpdateManager {
     }
 
     /**
+     * Pure validation helper checking package ID, non-downgrade versionCode, and matching signing certificate.
+     */
+    internal fun evaluateApkMetadata(
+        expectedPackage: String,
+        installedVersionCode: Long,
+        installedCerts: Set<String>,
+        archivePackage: String?,
+        archiveVersionCode: Long,
+        archiveCerts: Set<String>
+    ): Pair<Boolean, String> {
+        if (archivePackage.isNullOrBlank() || archivePackage != expectedPackage) {
+            return Pair(false, "Security check failed: APK package ID does not match this app.")
+        }
+        if (archiveVersionCode < installedVersionCode) {
+            return Pair(false, "Downloaded APK is older than the currently installed version.")
+        }
+        if (installedCerts.isNotEmpty() && archiveCerts.isNotEmpty() && installedCerts.intersect(archiveCerts).isEmpty()) {
+            return Pair(
+                false,
+                "Update signature does not match the installed app. Cannot install an incompatible APK."
+            )
+        }
+        return Pair(true, "APK verified.")
+    }
+
+    /**
      * Verifies that a downloaded APK is a valid archive belonging to this exact app package,
      * is not a downgrade, and matches the installed signing certificate so Android can update
      * in-place while preserving user data (without forcing an uninstall).
@@ -703,10 +807,6 @@ object AppUpdateManager {
             val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
                 ?: return Pair(false, "Downloaded file is not a valid Android APK package.")
 
-            if (archiveInfo.packageName != context.packageName) {
-                return Pair(false, "Security check failed: APK package ID does not match this app.")
-            }
-
             val installedInfo = pm.getPackageInfo(context.packageName, flags)
             val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 installedInfo.longVersionCode
@@ -719,20 +819,14 @@ object AppUpdateManager {
                 archiveInfo.versionCode.toLong()
             }
 
-            if (archiveCode < installedCode) {
-                return Pair(false, "Downloaded APK is older than the currently installed version.")
-            }
-
-            val installedCerts = extractCertSha256Set(installedInfo)
-            val archiveCerts = extractCertSha256Set(archiveInfo)
-            if (installedCerts.isNotEmpty() && archiveCerts.isNotEmpty() && installedCerts.intersect(archiveCerts).isEmpty()) {
-                return Pair(
-                    false,
-                    "Update signature does not match the installed app. Cannot install an incompatible APK."
-                )
-            }
-
-            Pair(true, "APK verified.")
+            evaluateApkMetadata(
+                expectedPackage = context.packageName,
+                installedVersionCode = installedCode,
+                installedCerts = extractCertSha256Set(installedInfo),
+                archivePackage = archiveInfo.packageName,
+                archiveVersionCode = archiveCode,
+                archiveCerts = extractCertSha256Set(archiveInfo)
+            )
         } catch (e: Exception) {
             Pair(false, "Unable to verify downloaded APK: ${e.localizedMessage ?: "Unknown error"}")
         }
@@ -764,10 +858,9 @@ object AppUpdateManager {
                 .build()
 
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
                 val body = response.body ?: return@withContext null
-                val contentType = response.header("Content-Type").orEmpty().lowercase()
-                if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                val contentType = response.header("Content-Type")
+                if (!isValidApkHttpResponse(response.code, contentType)) {
                     return@withContext null
                 }
 
@@ -919,7 +1012,7 @@ fun AppUpdateDialog(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = if (isMandatory) "Update Required" else "New Version Available",
+                    text = if (isMandatory) "Update Required" else "Update Available",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = if (isMandatory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
@@ -1027,7 +1120,7 @@ fun AppUpdateDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Update Now", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("UPDATE NOW", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
 
                 if (!isMandatory) {
@@ -1042,7 +1135,7 @@ fun AppUpdateDialog(
                             .height(48.dp)
                             .testTag("update_later_button")
                     ) {
-                        Text("Later", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("LATER", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
