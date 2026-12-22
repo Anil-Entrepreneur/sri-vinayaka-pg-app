@@ -358,4 +358,61 @@ class VersionAndPaymentLogicTest {
         assertTrue(AppUpdateManager.wasReleaseDismissed(context, v24))
         assertFalse(AppUpdateManager.wasReleaseDismissed(context, v25))
     }
+
+    @Test
+    fun v25Release_detectedFromV24AndUpToDateForV25() {
+        val v25Json = """
+            {
+              "tag_name": "v2.5",
+              "name": "Sri Vinayaka PG v2.5 (Build 19)",
+              "body": "Production signing guard and APK verification",
+              "html_url": "$expectedRepoBase/releases/tag/v2.5",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "SriVinayakaPG_v2.5.apk",
+                  "browser_download_url": "$expectedRepoBase/releases/download/v2.5/SriVinayakaPG_v2.5.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val updateFromV24 = AppUpdateManager.inspectGitHubReleaseJson(
+            bodyStr = v25Json,
+            currentVersionCode = 18,
+            currentVersionName = "2.4"
+        )
+        assertTrue(updateFromV24 is UpdateCheckResult.UpdateAvailable)
+        val cfg = (updateFromV24 as UpdateCheckResult.UpdateAvailable).config
+        assertEquals("2.5", cfg.versionName)
+        assertEquals(19, cfg.latestVersionCode)
+        assertEquals(
+            "$expectedRepoBase/releases/download/v2.5/SriVinayakaPG_v2.5.apk",
+            cfg.apkUrl
+        )
+
+        val currentOnV25 = AppUpdateManager.inspectGitHubReleaseJson(
+            bodyStr = v25Json,
+            currentVersionCode = 19,
+            currentVersionName = "2.5"
+        )
+        assertTrue(currentOnV25 is UpdateCheckResult.UpToDate)
+    }
+
+    @Test
+    fun verifyDownloadedApk_rejectsMissingAndInvalidFiles() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val missing = java.io.File(context.cacheDir, "does_not_exist.apk")
+        assertFalse(AppUpdateManager.verifyDownloadedApk(context, missing).first)
+
+        val fakeHtml = java.io.File(context.cacheDir, "fake_404.apk").apply {
+            writeText("<html><body>404 Not Found</body></html>")
+        }
+        try {
+            assertFalse(AppUpdateManager.verifyDownloadedApk(context, fakeHtml).first)
+        } finally {
+            fakeHtml.delete()
+        }
+    }
 }

@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -37,7 +39,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 sealed class UpdateCheckResult {
@@ -662,14 +664,94 @@ object AppUpdateManager {
     }
 
     /**
-     * Downloads APK file securely with progress callbacks (retained for direct installer support).
+     * Computes SHA-256 hex fingerprints of all signing certificates attached to a [PackageInfo].
+     */
+    @Suppress("DEPRECATION")
+    private fun extractCertSha256Set(packageInfo: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = packageInfo.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+            else signingInfo.signingCertificateHistory
+        } else {
+            packageInfo.signatures
+        } ?: return emptySet()
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            digest.reset()
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    /**
+     * Verifies that a downloaded APK is a valid archive belonging to this exact app package,
+     * is not a downgrade, and matches the installed signing certificate so Android can update
+     * in-place while preserving user data (without forcing an uninstall).
+     */
+    @Suppress("DEPRECATION")
+    fun verifyDownloadedApk(context: Context, apkFile: File): Pair<Boolean, String> {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return Pair(false, "Downloaded APK file is missing or empty.")
+        }
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                ?: return Pair(false, "Downloaded file is not a valid Android APK package.")
+
+            if (archiveInfo.packageName != context.packageName) {
+                return Pair(false, "Security check failed: APK package ID does not match this app.")
+            }
+
+            val installedInfo = pm.getPackageInfo(context.packageName, flags)
+            val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                installedInfo.longVersionCode
+            } else {
+                installedInfo.versionCode.toLong()
+            }
+            val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                archiveInfo.versionCode.toLong()
+            }
+
+            if (archiveCode < installedCode) {
+                return Pair(false, "Downloaded APK is older than the currently installed version.")
+            }
+
+            val installedCerts = extractCertSha256Set(installedInfo)
+            val archiveCerts = extractCertSha256Set(archiveInfo)
+            if (installedCerts.isNotEmpty() && archiveCerts.isNotEmpty() && installedCerts.intersect(archiveCerts).isEmpty()) {
+                return Pair(
+                    false,
+                    "Update signature does not match the installed app. Cannot install an incompatible APK."
+                )
+            }
+
+            Pair(true, "APK verified.")
+        } catch (e: Exception) {
+            Pair(false, "Unable to verify downloaded APK: ${e.localizedMessage ?: "Unknown error"}")
+        }
+    }
+
+    /**
+     * Downloads APK file securely over HTTPS with strict URL, content-type, and package/signature checks.
      */
     suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
         onProgress: (Int) -> Unit
     ): File? = withContext(Dispatchers.IO) {
-        if (!isTrustedHttpsUrl(downloadUrl)) return@withContext null
+        if (!isValidApkDownloadUrl(downloadUrl)) return@withContext null
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
+        if (!dir.exists()) dir.mkdirs()
+        val tempFile = File(dir, "SriVinayakaPG_update.apk.part")
+        val apkFile = File(dir, "SriVinayakaPG_update.apk")
+
         return@withContext try {
             val client = OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -681,57 +763,68 @@ object AppUpdateManager {
                 .header("User-Agent", "SriVinayakaPG-Android/${BuildConfig.VERSION_NAME}")
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) return@withContext null
-
-            val body = response.body ?: return@withContext null
-            val contentLength = body.contentLength()
-
-            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
-            if (!dir.exists()) dir.mkdirs()
-
-            val apkFile = File(dir, "SriVinayakaPG_update.apk")
-            if (apkFile.exists()) apkFile.delete()
-
-            var inputStream: InputStream? = null
-            var outputStream: FileOutputStream? = null
-
-            try {
-                inputStream = body.byteStream()
-                outputStream = FileOutputStream(apkFile)
-
-                val data = ByteArray(8192)
-                var total: Long = 0
-                var count: Int
-
-                while (inputStream.read(data).also { count = it } != -1) {
-                    total += count
-                    if (contentLength > 0) {
-                        val progress = ((total * 100) / contentLength).toInt()
-                        withContext(Dispatchers.Main) {
-                            onProgress(progress)
-                        }
-                    }
-                    outputStream.write(data, 0, count)
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body ?: return@withContext null
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                    return@withContext null
                 }
-                outputStream.flush()
-                withContext(Dispatchers.Main) { onProgress(100) }
-                apkFile
-            } finally {
-                inputStream?.close()
-                outputStream?.close()
+
+                val contentLength = body.contentLength()
+                if (tempFile.exists()) tempFile.delete()
+
+                body.byteStream().use { inputStream ->
+                    FileOutputStream(tempFile).use { outputStream ->
+                        val data = ByteArray(8192)
+                        var total: Long = 0
+                        var count: Int
+
+                        while (inputStream.read(data).also { count = it } != -1) {
+                            total += count
+                            if (contentLength > 0) {
+                                val progress = ((total * 100) / contentLength).toInt().coerceIn(0, 100)
+                                withContext(Dispatchers.Main) {
+                                    onProgress(progress)
+                                }
+                            }
+                            outputStream.write(data, 0, count)
+                        }
+                        outputStream.flush()
+                    }
+                }
             }
+
+            val (isValid, reason) = verifyDownloadedApk(context, tempFile)
+            if (!isValid) {
+                tempFile.delete()
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
+                }
+                return@withContext null
+            }
+
+            if (apkFile.exists()) apkFile.delete()
+            if (!tempFile.renameTo(apkFile)) {
+                tempFile.copyTo(apkFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            withContext(Dispatchers.Main) { onProgress(100) }
+            apkFile
         } catch (_: Exception) {
+            if (tempFile.exists()) tempFile.delete()
             null
         }
     }
 
     /**
-     * Prompts installer or settings permission to install APK file.
+     * Prompts the Android system installer for a verified APK file (preserves app data on normal upgrades).
      */
     fun installApk(context: Context, apkFile: File) {
-        if (!apkFile.exists() || apkFile.length() <= 0) {
-            Toast.makeText(context, "Downloaded APK file is invalid.", Toast.LENGTH_SHORT).show()
+        val (isValid, reason) = verifyDownloadedApk(context, apkFile)
+        if (!isValid) {
+            Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
             return
         }
 

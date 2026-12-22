@@ -14,8 +14,8 @@ android {
     applicationId = "com.aistudio.srivinayakapg.jfkqwe"
     minSdk = 24
     targetSdk = 36
-    versionCode = 18
-    versionName = "2.4"
+    versionCode = 19
+    versionName = "2.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -64,6 +64,38 @@ android {
   lint {
     checkReleaseBuilds = false
     abortOnError = false
+  }
+}
+
+// Guard production release tasks so they fail with a clear error instead of falling back to debug.keystore.
+val productionReleaseTasks = setOf(
+  "assembleRelease",
+  "bundleRelease",
+  "packageRelease",
+  "validateSigningRelease",
+  "signReleaseBundle"
+)
+gradle.taskGraph.whenReady {
+  val requestsRelease = allTasks.any { task ->
+    task.project == project && task.name in productionReleaseTasks
+  }
+  if (requestsRelease) {
+    val releaseKey = file("${rootDir}/my-upload-key.jks")
+    val storePwd = System.getenv("STORE_PASSWORD").orEmpty()
+    val keyPwd = System.getenv("KEY_PASSWORD").orEmpty()
+    val missing = buildList {
+      if (!releaseKey.exists() || releaseKey.length() == 0L) add("my-upload-key.jks")
+      if (storePwd.isBlank()) add("STORE_PASSWORD")
+      if (keyPwd.isBlank()) add("KEY_PASSWORD")
+    }
+    if (missing.isNotEmpty()) {
+      throw GradleException(
+        "Production release signing failed: missing ${missing.joinToString(", ")}. " +
+          "Set RELEASE_KEY_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub Actions Secrets " +
+          "(or provide my-upload-key.jks with STORE_PASSWORD and KEY_PASSWORD locally). " +
+          "Refusing to fall back to debug.keystore for a production release build."
+      )
+    }
   }
 }
 
